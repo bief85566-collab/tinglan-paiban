@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 听澜排班智能体</title>
+<link rel="stylesheet" href="/login.css">
+</head>
+<body>
+<div class="login">
+  <section class="brand-panel">
+    <div class="brand-top">
+      <div class="brand-mark">听</div>
+      <div>
+        <div class="brand-name">听澜</div>
+        <div class="brand-sub">排班智能体</div>
+      </div>
+    </div>
+
+    <div class="brand-copy">
+      <div class="eyebrow">TINGLAN · SCHEDULING AGENT</div>
+      <h1>预约进来，<br>班表出来。</h1>
+      <p class="slogan">听见每一位顾客，排稳每一个班次。</p>
+      <p>听澜排班智能体会自己去收件箱读预约表、按规则排好下周的班；有人请假、迟到，它把所有做法都算一遍，把最省事的方案交给你拍板。</p>
+    </div>
+
+    <div class="agent-demo" aria-hidden="true">
+      <div class="demo-row"><span class="demo-dot"></span>读取收件箱里的预约表</div>
+      <div class="demo-row"><span class="demo-dot"></span>按先约先得排出草稿，逐条查规则</div>
+      <div class="demo-row"><span class="demo-dot"></span>缺口和变动：试遍所有安排，选成本最低</div>
+      <div class="demo-row you"><span class="demo-dot"></span>等你确认 · 采纳了才生效</div>
+    </div>
+
+    <div class="brand-points">
+      <div><b>01</b><span>自己读表<br><i>你选好哪一周，它去收件箱读表</i></span></div>
+      <div><b>02</b><span>算出最优<br><i>每个方案都经过程序检验</i></span></div>
+      <div><b>03</b><span>你来拍板<br><i>智能体只提建议，全程留痕</i></span></div>
+    </div>
+
+    <div class="brand-foot"><span class="dot"></span>模拟数据 · 第 11 组 · 课程项目</div>
+  </section>
+
+  <section class="form-panel">
+    <div class="lang-switch"><button data-lang="zh">中</button><button data-lang="en">EN</button></div>
+    <div class="form-card">
+      <div class="form-head">
+        <div class="eyebrow">WELCOME BACK</div>
+        <h2>登录听澜</h2>
+        <p>选身份和门店，输入访问口令。进去后先在顶部选好要排哪一周（默认显示下周），再让智能体开始。</p>
+      </div>
+
+      <div class="field">
+        <label>你是哪个身份？</label>
+        <div class="roles" id="roles">
+          <button type="button" class="role active" data-role="manager">
+            <span class="role-ico">店</span>
+            <span><b>店长</b><i>排班、拍板、发布</i></span>
+          </button>
+          <button type="button" class="role" data-role="staff">
+            <span class="role-ico">客</span>
+            <span><b>客服</b><i>通知顾客、记录回复</i></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="store">门店</label>
+        <select id="store">
+          <option value="S01">S01 · 社区听力门店</option>
+          <option value="S02">S02 · 社区听力门店</option>
+          <option value="S03">S03 · 社区听力门店</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="code">访问口令</label>
+        <input id="code" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="请输入门店访问口令" required>
+        <div class="hint" id="codeHint">演示口令：<b>11</b>（课程第 11 组）</div>
+      </div>
+
+      <div class="error" id="error"></div>
+
+      <button class="submit" id="submit" type="button">以店长身份进入</button>
+      <button class="resume" id="resume" type="button" hidden></button>
+
+      <div class="legal">登录即表示你了解：本系统为课程模拟数据，不包含真实顾客信息。</div>
+    </div>
+  </section>
+</div>
+<script src="/i18n.js"></script>
+<script src="/login.js"></script>
+</body>
+</html>

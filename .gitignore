@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+.DS_Store
+结果/大模型调用计数.json

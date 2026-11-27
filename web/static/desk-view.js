@@ -1,0 +1,169 @@
+/* 客服助手：客服的首页。左边和助手对话（说顾客怎么回复、问问题），助手把能做的事整理好，客服点“确认”才写入；
+   右边是要联系的顾客（先联系、后记回复），以及这一周的进度。 */
+const DK = { data: null, busy: false, idle: null, sig: '' };
+
+async function renderDesk() {
+  if (S.view !== 'desk') return;
+  if (!$('#deskRoot')) {
+    $('#viewRoot').innerHTML = `<div id="deskRoot" class="agent-grid desk-grid">
+      <section class="agent-main dk-list">
+        <section class="card" id="dkCarry"></section>
+        <section class="card" id="dkTodo"></section>
+        <section class="card" id="dkGoal"></section>
+        <section class="card" id="dkWeek"></section>
+      </section>
+      <aside class="agent-side dk-rail"><section class="card"><div id="dkHead"></div><div id="dkFlow" class="ag-flow dk-flow"></div>
+        <div id="dkFocus"></div><div class="ag-compose"><textarea id="dkText" rows="1" placeholder="说顾客怎么回复，比如：A0044 联系上了，选第 2 个"></textarea><button class="btn primary" id="dkSend" type="button">发送</button></div></section></aside>
+    </div>`;
+    const ta = $('#dkText');
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); deskSend(); } });
+    $('#dkSend').addEventListener('click', () => deskSend());
+    DK.sig = '';
+  }
+  await deskRefresh();
+  if (S.deskPrefill && $('#dkText')) { $('#dkText').value = S.deskPrefill; S.deskPrefill = ''; $('#dkText').focus(); }
+}
+
+async function deskRefresh() {
+  try { DK.data = (await api('/api/desk?store=' + encodeURIComponent(S.store))).data; } catch (e) { $('#dkFlow').innerHTML = `<div class="need">${esc(e.message)}</div>`; return; }
+  if (S.view !== 'desk' || !$('#deskRoot')) return;
+  const sig = JSON.stringify(DK.data);
+  if (sig !== DK.sig) {
+    DK.sig = sig;
+    try { drawDesk(); } catch (e) {
+      console.error(e);
+      const box = $('#dkFlow'); if (box) box.innerHTML = `<div class="need">这一块没加载出来：${esc(e.message)}。点右上角刷新。</div>`;
+    }
+  }
+  // Harness 那边整理好的回复卡是异步进来的：空闲时每 5 秒看一眼
+  clearTimeout(DK.idle);
+  if (S.view === 'desk') DK.idle = setTimeout(() => { if (S.view === 'desk') deskRefresh(); }, 5000);
+}
+
+function deskList() {
+  const d = S.data || {};
+  return [...(d.notices || []), ...(d.incoming || [])];
+}
+
+function drawDesk() {
+  const d = S.data || {}, D = DK.data || { messages: [] };
+  const L = deskList();
+  const toContact = L.filter((n) => !n.sent), toReply = L.filter((n) => n.sent);
+  $('#dkHead').innerHTML = `<div class="ag-head"><div class="ag-avatar dk-avatar">客</div>
+    <div class="ag-title"><b>顾客服务</b><span>${esc(S.base)} · ${esc(weekText(d))} · 帮你联系顾客、听懂顾客的回复、回答问题</span></div>
+    <div class="ag-actions">${D.harness ? '<span class="tag">Harness 智能体</span>' : (/大模型/.test(D.mode || '') ? `<span class="tag">已接 ${esc(D.mode)}</span>` : '<span class="tag warn" title="启动时没有填大模型 Key">未接大模型 · 本地规则</span>')}</div></div>`;
+  const cp = document.querySelector('#deskRoot .ag-compose');
+  if (D.harness && cp && cp.dataset.harness !== '1') {
+    cp.dataset.harness = '1';
+    cp.innerHTML = '<div class="hint">这一版在 Harness 窗口里对话：告诉它“A0004 联系上了，顾客选第 2 个”或“A0001 顾客说下周二下午两三点”。它整理好会出现在下面，点“确认”才记下。</div>';
+  }
+  // 正在跟进的这一位：后面不用再说编号；点“确认”记下顾客回复后自动结束
+  const F = D.focus, fb = $('#dkFocus');
+  if (fb) {
+    fb.innerHTML = F ? `<div class="dk-focus"><div><b>正在跟进 ${esc(F.id)}</b> · 顾客 ${esc(F.customer)} · ${esc(F.proj)}${F.sent ? '' : ' · <span class="badge-wait">还没联系</span>'}
+        <div class="muted">${esc((F.line || '').split(' · ').slice(2, -1).join(' · '))}</div>
+        <div class="muted">接着说就行，不用再说编号；点“确认”记下顾客的回复后自动结束。</div></div>
+        <button class="btn ghost sm" data-unfocus="1">结束 / 换人</button></div>` : '';
+    $$('#dkFocus [data-unfocus]').forEach((b) => b.addEventListener('click', async () => { await post('/api/desk/focus', { store: S.store, id: '' }); await deskRefresh(); }));
+  }
+  const ta0 = $('#dkText');
+  if (ta0) ta0.placeholder = F ? `接着说 ${F.id} 的情况，比如：顾客选第 2 个` : '说顾客怎么回复，比如：A0044 联系上了，选第 2 个';
+  const greet = deskGreeting(toContact, toReply);
+  $('#dkFlow').innerHTML = `<div class="dk-msg assistant"><div class="dk-who">助手</div><div class="dk-text">${greet}</div></div>` +
+    (D.messages || []).map(deskMsg).join('');
+  const f = $('#dkFlow'); f.scrollTop = f.scrollHeight;
+  $$('#dkFlow [data-apply]').forEach((b) => b.addEventListener('click', () => deskApply(b.dataset.apply, b.dataset.decision)));
+  $$('#dkFlow [data-say]').forEach((b) => b.addEventListener('click', () => { $('#dkText').value = b.dataset.say; $('#dkText').focus(); }));
+
+  $('#dkTodo').innerHTML = `<div class="card-head"><div><h3>要联系的顾客</h3><div class="sub">① 先联系顾客（发通知或打电话）→ ② 再记顾客怎么说。也可以直接在左边告诉助手</div></div>
+      <span class="status ${L.length ? 'warn' : ''}">${toContact.length} 位待联系 · ${toReply.length} 位等回复</span></div>
+    <div class="card-body list">${L.length ? L.map((n) => `<article class="notice-card dk-card">
+      <div class="notice-top"><h4>${esc(n.id)} · 顾客 ${esc(n.c)} ${noticeKind(n)}${n.src ? ` <small style="color:var(--muted)">（来自 ${esc(n.src.slice(4, 8))}-${esc(n.src.slice(8))} 那周）</small>` : ''}</h4>${noticeState(n)}</div>
+      <div class="route">${noticeRoute(n)}</div>
+      ${carryNote(n)}
+      <details class="dk-note"><summary>通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details>
+      <div class="notice-actions"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">复制通知</button>${replyButtons(n)}</div></article>`).join('')
+      : '<div class="empty"><b>现在没有要联系的顾客</b>店长把缺口交给客服问顾客后，会自动出现在这里。</div>'}</div>`;
+  const log = [...(d.noticeLog || [])].reverse().slice(0, 6);
+  const cin = d.carriedIn || [];
+  const carry = $('#dkCarry');
+  carry.hidden = !cin.length;
+  carry.innerHTML = cin.length ? `<div class="card-head"><div><h3>上周顺延来的顾客</h3><div class="sub">为什么转过来 · 这周排上没有 · 要问顾客什么</div></div><span class="status warn">${cin.length} 位</span></div>
+    <div class="card-body list">${cin.map((x) => `<div class="mini"><div class="id">${esc(x.id)}</div><div class="meta"><b>原 ${esc(x.from)} · 顾客 ${esc(x.customer)}</b><br>${esc(x.why || '')}<br><span class="muted">${esc(x.ask || '')}</span></div><span class="badge">${esc(x.result || '')}</span></div>`).join('')}</div>` : '';
+  $('#dkWeek').innerHTML = `<div class="card-head"><div><h3>这一周</h3><div class="sub">${esc(d.status || '')}</div></div></div>
+    <div class="card-body">
+      <div class="ag-kpis"><div class="${toContact.length ? 'warm' : ''}"><b>${toContact.length}</b><span>待联系</span></div><div><b>${toReply.length}</b><span>已联系等回复</span></div><div><b>${(d.kpi || {}).gaps || 0}</b><span>缺口（店长处理）</span></div><div><b>${cin.length}</b><span>上周顺延来</span></div></div>
+      ${log.length ? `<div class="dk-log"><b>最近记录</b>${log.map((r) => `<div><span>${esc((r['时间'] || '').slice(11, 16))}</span>${esc(r['内容'])}</div>`).join('')}</div>` : ''}
+    </div>`;
+  drawGoal();
+  bindNoticeButtons('#dkTodo');
+  $$('#dkTodo [data-dcopy]').forEach((el) => el.addEventListener('click', () => {
+    const n = deskList().find((x) => x.id === el.dataset.dcopy && (x.src || '') === el.dataset.src);
+    copyText(noticeText(n)).then(() => toast('通知已复制，发给顾客或打完电话后点“已联系顾客”')).catch(() => toast('复制失败', true));
+  }));
+}
+
+/* 客服智能体的目标和进度（程序算的）：处理到哪了、卡在哪、待办、下一位 */
+function drawGoal() {
+  const g = (DK.data || {}).progress;
+  const box = $('#dkGoal');
+  if (!g) { box.innerHTML = ''; box.hidden = true; return; }
+  box.hidden = false;
+  const pct = g.total ? Math.round(100 * g.done / g.total) : 100;
+  box.innerHTML = `<div class="card-head"><div><h3>这一周的目标</h3><div class="sub">${esc(g.goal)}</div></div></div>
+    <div class="card-body">
+      <div class="dk-bar"><i style="width:${pct}%"></i></div>
+      <div class="dk-prog">要联系 <b>${g.total}</b> 位：处理完 <b>${g.done}</b> · 等回复 <b>${g.waiting}</b> · 待联系 <b>${g.toContact}</b>${g.stuck.length ? ` · <span class="bad">卡住 ${g.stuck.length}</span>` : ''}</div>
+      ${g.stuck.length ? `<div class="dk-stuck"><b>卡住的</b>${g.stuck.map((x) => `<div>${esc(x.id)}：${esc(x.why)}</div>`).join('')}</div>` : ''}
+      ${g.todo.length ? `<div class="dk-stuck todo"><b>智能体发现的待办</b>${g.todo.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : ''}
+      ${g.next ? `<div class="dk-next">下一位：<b>${esc(g.next.id)}</b>（顾客 ${esc(g.next.customer)}）<button class="chip" data-say="下一个">带出下一位</button></div>` : '<div class="dk-next">这一周要联系的顾客都处理完了。</div>'}
+    </div>`;
+  $$('#dkGoal [data-say]').forEach((b) => b.addEventListener('click', () => { $('#dkText').value = b.dataset.say; deskSend(); }));
+}
+
+/* 上一周顺延来的那单：在客服这边也说清楚来龙去脉，打电话时心里有数 */
+function carryNote(n) {
+  const a = ((S.data || {}).carriedIn || []).find((x) => x.id === n.id);
+  return a ? `<div class="carry-line">↩ 上周 ${esc(a.from)} 顺延来：${esc(a.why)}。${esc(a.ask)}</div>` : '';
+}
+
+function deskGreeting(toContact, toReply) {
+  if (!toContact.length && !toReply.length) return '你好！这一周现在没有要联系的顾客。有问题可以直接问我，比如“A0035 为什么要改约？”“周五谁上班？”';
+  const first = toContact[0] || toReply[0];
+  const names = toContact.slice(0, 4).map((n) => `${esc(n.id)}（顾客 ${esc(n.c)}）`).join('、');
+  return `你好！这一周${toContact.length ? `有 <b>${toContact.length} 位</b>顾客要联系：${names}${toContact.length > 4 ? ' 等' : ''}` : ''}${toReply.length ? `${toContact.length ? '；' : ''}<b>${toReply.length} 位</b>已经联系过、在等顾客回话` : ''}。<br>
+    先从 <b>${esc(first.id)}</b> 开始：通知在右边，复制发给顾客或打电话。联系上了直接告诉我顾客怎么说，我整理好给你确认，确认了就记上；顾客同意的时间会直接排进草稿。
+    <div class="dk-chips"><button class="chip" data-say="${esc(first.id)} 打过电话了，顾客选第 1 个">${esc(first.id)} 顾客选第 1 个</button><button class="chip" data-say="${esc(first.id)} 顾客说周四上午方便，你们安排">顾客说了方便的时间</button><button class="chip" data-say="${esc(first.id)} 为什么要改约？">${esc(first.id)} 为什么要改约？</button><button class="chip" data-say="${esc(first.id)} 的通知怎么写">通知怎么写</button></div>`;
+}
+
+function deskMsg(m) {
+  if (m.role === 'user') return `<div class="ag-user"><span>你</span>${esc(m.text)}</div>`;
+  const st = m.staged || [];
+  const card = st.length ? `<div class="dk-staged ${m.status}">
+      <ul>${st.map((x) => `<li><b>${esc(x.id)}</b>${x.customer ? ` 顾客 ${esc(x.customer)}` : ''} · ${x.type === 'contact' ? '<span class="badge-wait">记为已联系</span>' : `<span class="${/^\d$/.test(x.answer) ? 'badge-ok' : 'badge-wait'}">${esc(x.label)}</span>${x.needContact ? ' <span class="muted">（先记为已联系）</span>' : ''}${/^\d$/.test(x.answer) ? ' <span class="muted">→ 直接排进草稿</span>' : ''}${x.said ? `<div class="pref-lines"><div><span>客服说</span>${esc(x.said)}</div><div><span>${x.byAI ? 'AI 理解成' : '程序理解成'}</span>${esc(x.meaning || x.pref || '')}</div><div class="${x.warn ? 'bad' : 'ok'}"><span>程序查过</span>${esc(x.check || '')}${x.warn ? '<br>顾客坚持就点“确认”照记，店长再想办法；最好先问顾客换不换。' : ''}</div></div>`
+        : x.check ? `<div class="pref-res ${x.warn ? 'bad' : 'ok'}">${esc(x.check)}${x.warn ? '<br>顾客坚持就点“确认”照记，店长再想办法；最好先问顾客换不换。' : ''}</div>` : ''}`}</li>`).join('')}</ul>
+      ${m.status === 'open' ? `<div class="todo-btns"><button class="btn ghost sm" data-apply="${esc(m.id)}" data-decision="reject">不对，不记</button><button class="btn primary sm" data-apply="${esc(m.id)}" data-decision="accept">确认</button></div>`
+        : `<div class="muted" style="font-size:12.5px">${{ done: '已记录', partial: '部分记上了', cancelled: '没记' }[m.status] || ''}</div>`}</div>` : '';
+  return `<div class="dk-msg assistant"><div class="dk-who">助手${m.source ? ` · ${esc(m.source)}` : ''}</div><div class="dk-text">${esc(m.text).replace(/\n/g, '<br>')}</div>${m.steps && m.steps.length ? `<div class="dk-steps">查了：${m.steps.map(esc).join(' · ')}</div>` : ''}${card}</div>`;
+}
+
+async function deskSend() {
+  const ta = $('#dkText'), text = (ta.value || '').trim();
+  if (!text || DK.busy) return;
+  DK.busy = true; $('#dkSend').disabled = true; $('#dkSend').textContent = '想一想…';
+  ta.value = '';
+  DK.data.messages = [...(DK.data.messages || []), { role: 'user', text }, { role: 'assistant', text: '正在看……' }];
+  drawDesk();
+  const { data } = await post('/api/desk/chat', { store: S.store, text });
+  DK.busy = false; $('#dkSend').disabled = false; $('#dkSend').textContent = '发送';
+  if (!data.ok) toast(data.error || '没理解', true);
+  await deskRefresh();
+}
+
+async function deskApply(mid, decision) {
+  $$('#dkFlow [data-apply]').forEach((b) => { b.disabled = true; });
+  const { data } = await post('/api/desk/apply', { store: S.store, mid, decision });
+  if (data.error) toast(data.error, true);
+  else if (decision === 'accept') toast(data.applied ? '已记录，店长那边同步看到' : '有几条没记上，看助手的说明', !data.applied);
+  await load();
+}

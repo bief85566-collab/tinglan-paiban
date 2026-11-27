@@ -1,0 +1,22 @@
+# Render 一键部署配置（听澜排班系统 · 第 11 组 · 模拟数据）
+# 只用 Python 自带的库，不用安装任何东西。
+services:
+  - type: web
+    name: tinglan-paiban
+    runtime: python
+    region: singapore          # 新加坡节点；如果这里建不出来，改成 oregon
+    plan: free
+    buildCommand: "echo no-dependencies"
+    startCommand: "python3 web/app.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PAIBAN_WEB_HOST
+        value: 0.0.0.0
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: PAIBAN_LLM_DAILY_LIMIT      # 每天最多调用 DeepSeek 的次数，用完自动改按固定流程
+        value: "200"
+      - key: PAIBAN_LOGIN_CODE           # 访问口令：在 Render 网页上自己填，不写进代码
+        sync: false
+      - key: DEEPSEEK_API_KEY            # DeepSeek Key：在 Render 网页上自己填，不写进代码
+        sync: false
