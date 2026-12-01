@@ -279,7 +279,7 @@ def t_analyse_gaps(ctx):
         "%s→%s" % (g["id"], g["rec"] or "无可行做法") for g in real[:8])) if real else "没有缺口") + (
         "；候补 %d 单（%s）" % (len(wl), "，".join("%s%s" % (g["id"], " 原时段空出来了" if g["rec"] == "back" else " 原时段仍满") for g in wl)) if wl else ""))
     return {"gaps": [{"id": g["id"], "desc": g["desc"], "reason": g["reason"][:120], "recommended": g["rec"], "waitlist": g["wait"],
-                      "options": [{"key": o["key"], "text": o["text"][:80]} for o in g["options"]], "noWorkableOption": g["none"]} for g in gaps]}
+                      "options": [{"key": o["key"], "text": o["text"][:140]} for o in g["options"]], "noWorkableOption": g["none"]} for g in gaps]}
 
 
 def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=None, minutes=None, room=None, time=None, project=None):
@@ -287,9 +287,9 @@ def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=No
         return {"error": "这一周还没排班"}
     t = (type or "").strip()
     need = {"leave": ["staff", "date", "part"], "add": ["date", "time", "project"], "late": ["appointment", "minutes"],
-            "overrun": ["appointment", "minutes"], "room": ["room", "date"]}.get(t)
+            "overrun": ["appointment", "minutes"], "room": ["room", "date"], "cancel": ["appointment"]}.get(t)
     if need is None:
-        return {"error": "type 只能是 leave / add / late / overrun / room"}
+        return {"error": "type 只能是 leave / add / late / overrun / room / cancel"}
     vals = {"staff": staff, "date": date, "part": part, "appointment": appointment, "minutes": minutes, "room": room, "time": time, "project": project}
     missing = [k for k in need if vals.get(k) in (None, "", 0)]
     if t == "leave" and part not in (None, "") and part not in ("全天", "上午", "下午"):
@@ -305,6 +305,8 @@ def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=No
         args += [str(date), str(time), str(project)]
     elif t in ("late", "overrun"):
         args += [str(appointment), str(int(minutes))]
+    elif t == "cancel":
+        args += [str(appointment)]
     else:
         args += [str(room), str(date)]
     code, out = A._run(args)
@@ -316,7 +318,10 @@ def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=No
     ctx.data["lastEvent"] = {"label": label, **r}
     rec = next((p for p in r["plans"] if p["rec"]), None)
     ctx.step("tool", "算变动方案：" + label, "%d 个方案%s。%s" % (len(r["plans"]), "，推荐 %s（成本 %d）" % (rec["key"], rec["cost"]) if rec else "，没有可推荐的", r["verify"]))
-    return {"change": label, "affected": r["affected"], "plans": r["plans"], "verify": r["verify"], "stab": r.get("stab", "")}
+    refill = next((l[len("【补位】"):] for l in out.splitlines() if l.startswith("【补位】")), "")
+    if refill:
+        ctx.step("tool", "看谁能补进空出的时段", refill[:200])
+    return {"change": label, "affected": r["affected"], "plans": r["plans"], "verify": r["verify"], "stab": r.get("stab", ""), "refill": refill}
 
 
 def _slot_key(to: str) -> str:
@@ -605,7 +610,7 @@ TOOLS = {
     "check_rules": (t_check_rules, "用排班程序逐条检查 9 项规则，返回不通过的项和当前统计。", {}, []),
     "analyse_gaps": (t_analyse_gaps, "列出所有缺口，每个缺口的可选做法（keep 换人 / r 交给客服问顾客改约 / later 按顾客偏好约到以后 / next 顺延下周 / skip 不接）和程序推荐。", {}, []),
     "plan_change": (t_plan_change, "临时变动：算出所有方案和【检验】结论。只算不改。",
-                    {"type": {"type": "string", "enum": ["leave", "add", "late", "overrun", "room"]},
+                    {"type": {"type": "string", "enum": ["leave", "add", "late", "overrun", "room", "cancel"], "description": "cancel = 顾客取消已经排好的预约（要 appointment）"},
                      "staff": {"type": "string", "description": "员工编号，如 E01"},
                      "date": {"type": "string", "description": "日期 YYYY-MM-DD 或 周四"},
                      "part": {"type": "string", "enum": ["全天", "上午", "下午"]},

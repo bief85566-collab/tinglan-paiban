@@ -932,6 +932,8 @@ def action_nl(body: dict, role: str) -> dict:
         args += [intent["appointment"], str(intent["minutes"])]
     elif action == "room":
         args += [intent["room"], intent["date"]]
+    elif action == "cancel":
+        args += [intent["appointment"]]
     else:
         raise ValueError("没听懂这是哪类变动")
 

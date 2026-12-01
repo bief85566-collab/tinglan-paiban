@@ -30,7 +30,8 @@ DATA = os.path.join(ROOT, '数据')
 OUT = os.path.join(ROOT, '结果')
 WD = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 LUNCH_FROM, LUNCH_TO, LUNCH_LEN, WEEK_CAP = 690, 930, 60, 44
-COST = {'shift': 1, 'move': 2, 'rebook': 10}     # 改班、换人、改约的成本；按门店在 数据/门店设置.csv 里设
+COST = {'shift': 1, 'move': 2, 'rebook': 10}
+COST_BASIS = '权重'                                 # 门店设置“推荐口径”填“金额”时，COST 换成估算单价（新元）     # 改班、换人、改约的成本；按门店在 数据/门店设置.csv 里设
 SETTINGS_FILE = os.path.join(DATA, '门店设置.csv')
 HOLIDAY_FILE = os.path.join(DATA, '公众假期.csv')
 SVC = ('听力师', '验配师')
@@ -127,14 +128,21 @@ def store_settings(sid):
             'open': t('平日开门', 570), 'close': t('平日关门', 1050), 'satClose': t('周六关门', 750),
             'holiday': '照常营业' if pick(row, '公众假期') == '照常营业' else '闭店',
             'maxCarry': None if (pick(row, '最多顺延次数') in ('', '不限')) else int(n('最多顺延次数', 0)),   # 默认不限：顾客死守原时间就一直往后推，直到排上或顾客取消
-            'tighten': pick(row, '合并工时') != '否',      # 规则 S12：初排后合并零散工时（默认做；填“否”关掉）
+            'tighten': pick(row, '合并工时') != '否',
+            'basis': '金额' if pick(row, '推荐口径') == '金额' else '权重',   # 推荐方案按什么比：金额 = 估算单价（新元，同经营看板）；权重 = 下面三个成本数      # 规则 S12：初排后合并零散工时（默认做；填“否”关掉）
             'weekCap': n('周工时上限', 44), 'cost': {'shift': n('改班成本', 1), 'move': n('换人成本', 2), 'rebook': n('改约成本', 10)}}
 
 
 def apply_settings(cfg):
-    global WEEK_CAP
+    global WEEK_CAP, COST_BASIS
     WEEK_CAP = cfg['weekCap']
     COST.update({k: int(v) if float(v).is_integer() else v for k, v in cfg['cost'].items()})
+    COST_BASIS = cfg.get('basis', '权重')
+    if COST_BASIS == '金额':
+        # 按钱选方案：改班、换人、改约（缺口最后多半要改约）各取一次的估算单价（默认情景：基础 + 风险），取整到新元。
+        # 叫回额外工资待企业确认、目前不计，所以叫回和改班同价；顺延、取消更贵，但缺口的处理顺序（先改约、再顺延、最后不接）不变
+        up = unit_prices()
+        COST.update({k: int(round(up[k]['total'])) for k in ('shift', 'move', 'rebook')})
 
 
 def load_store(sid):
@@ -1337,10 +1345,46 @@ def exact_best(S, base, order, t, node_cap=400000):
     return plan, stats
 
 
+def refill_candidates(S, cur, freed):
+    """空出一个时段后，谁能补进来：候补这个时间的顾客（原时段现在能排回），和原时间就在这里、之前排不上的缺口顾客。
+    只列出来；真正排进去仍走候补（back）/ 缺口处理（keep 等），由店长确认、客服再跟顾客确认。"""
+    d, out = freed['date'], []
+    s0, e0 = span({'occ': freed['occ']})
+    for a, f in waitlist(S, cur):
+        s, e = span(a)
+        if a['date'] == d and f and s < e0 and s0 < e:
+            out.append({'id': a['id'], 'kind': '候补', 'c': a.get('c', ''), 'occ': a['occ'], 'proj': a['proj'], 'p': f['p'], 'w': f['w'], 'change': f['change']})
+    for a in cur['a']:
+        if a['res'] != '缺口' or a['date'] != d:
+            continue
+        s, e = span(a)
+        if not (s < e0 and s0 < e):
+            continue
+        f = fit(S, cur, a, d, s, e, True, [])
+        if f:
+            out.append({'id': a['id'], 'kind': '缺口', 'c': a.get('c', ''), 'occ': a['occ'], 'proj': a['proj'], 'p': f['p'], 'w': f['w'], 'change': f['change']})
+    return out
+
+
 def event_plans(S, cur0, ev):
     base, affected = copy.deepcopy(cur0), []
     d = ev.get('date') or next((a['date'] for a in cur0['a'] if a['id'] == ev.get('id')), None)
     t = ev['type']
+    if t == 'cancel':
+        # 顾客自己取消已经排好的预约：只有一个做法——释放这个时段（班次不动，不打扰员工），再看谁能补进来
+        a = next((x for x in base['a'] if x['id'] == ev['id']), None)
+        if not a or a['res'] != '已分配' or not a.get('p'):
+            die('预约 %s 不存在或还没排上：只有已经排好的预约才能取消（还没排上的缺口用 resolve ... skip）' % ev['id'])
+        freed = {'date': a['date'], 'occ': a['occ'], 'p': a['p'], 'w': a['w'], 'id': a['id']}
+        a['res'], a['p'], a['w'], a['note'], a['byCustomer'] = '已取消', '', '', '顾客取消', True
+        if base['s'][a['date']].get(freed['p']) == '全班':
+            base['lunch'][a['date'] + freed['p']] = lunch_of(base, a['date'], freed['p'])
+        plan = {'next': base, 'log': {'shift': [], 'moved': [], 'gaps': [], 'cancel': [freed]}, 'cost': 0, 'staff': False, 'key': 'A'}
+        rules, _ = check(S, base)
+        plan['ruleBad'] = [r['rule'] for r in rules if not r['ok'] and not r['rule'].startswith('先约先得')]
+        if not plan['ruleBad']:
+            plan['rec'] = True
+        return {'affected': [a['id']], 'plans': [plan], 'date': a['date'], 'verify': None, 'freed': freed, 'refill': refill_candidates(S, base, freed)}
     if t == 'leave':
         part = ev.get('part') or '全天'
         win = [S['open'], 810] if part == '上午' else [810, close_of(S, d)] if part == '下午' else [0, 1440]
@@ -1721,7 +1765,7 @@ def cmd_gaps(sid, args):
         print('没有待处理的缺口。')
         print_waitlist(sid, wl)
         return
-    print('待处理缺口 %d 单（按登记先后；前一单推荐的时段会预留，后面的单不会重复推荐）。成本：改班 %s、换人 %s、改约 %s（门店设置）。' % (len(lst), COST['shift'], COST['move'], COST['rebook']))
+    print('待处理缺口 %d 单（按登记先后；前一单推荐的时段会预留，后面的单不会重复推荐）。成本：改班 %s、换人 %s、改约 %s（%s）。' % (len(lst), COST['shift'], COST['move'], COST['rebook'], '按估算金额，新元' if COST_BASIS == '金额' else '门店设置的权重'))
     for a in lst:
         r = AN[a['id']]
         print('\n■ %s  %s %s  %s  顾客 %s  登记 %s' % (a['id'], a['wd'], a['occ'], a['proj'], a['c'], a['reg']))
@@ -1735,28 +1779,29 @@ def cmd_gaps(sid, args):
         print('  可选操作（店长确认后用 resolve %s %s <选项>）：' % (sid, a['id']))
         if rec and rec.get('fit'):
             f = rec['fit']
-            print('    keep  时间不变，改由 %s 在 %s 做%s  ← 推荐' % (f['p'], f['w'], '（需 %s 同意改班：%s→%s）' % (f['p'], f.get('from'), f['k']) if f['change'] else ''))
+            print('    keep  时间不变，改由 %s 在 %s 做%s｜%s  ← 推荐' % (f['p'], f['w'], '（需 %s 同意改班：%s→%s）' % (f['p'], f.get('from'), f['k']) if f['change'] else '', est_txt(dict({'move': 1}, **_shift_ev(f)))))
         if r['slots']:
             # 改约不是店长替顾客挑时间：一条做法 = 交给客服，把能找到的 2–3 个时段一起给顾客选；先为最合适的那个留位
             k0 = next((i for i, s in enumerate(r['slots']) if s.get('rec')), 0)
             order = [r['slots'][k0]] + [s for i, s in enumerate(r['slots']) if i != k0][:2]
-            print('    r%d    交给客服问顾客改约：%s；顾客%s，客服记下就排进草稿%s' % (
+            print('    r%d    交给客服问顾客改约：%s；顾客%s，客服记下就排进草稿｜%s%s' % (
                 k0 + 1, ('给顾客 %d 个时段任选（%s）' % (len(order), '；'.join('%d. %s' % (j + 1, slot_txt(s['when'])) for j, s in enumerate(order)))) if len(order) > 1
                 else '问顾客能不能改到 %s' % slot_txt(order[0]['when']), '选哪个' if len(order) > 1 else '同不同意',
+                est_txt(dict({'rebook': 1}, **_shift_ev(order[0])), '按第 1 个时段算'),
                 '  ← 推荐' if any(s.get('rec') for s in r['slots']) and not (rec and rec.get('fit')) else ''))
         lt = next((x for x in r['rows'] if x['kind'] == '按顾客偏好约到以后'), None)
         if lt and lt['ok']:
             L = lt['later']
-            print('    later 约到 %s%s（顾客说%s方便）%s' % (slot_txt(L['when']), '，由 %s / %s 接待' % (L['p'], L['w']) if L.get('checked') else '，那周导入时只用那周顾客没约走的空位（先保那周已约好的顾客）', pref_of(a)['text'], '  ← 推荐' if lt.get('rec') else ''))
+            print('    later 约到 %s%s（顾客说%s方便）｜%s%s' % (slot_txt(L['when']), '，由 %s / %s 接待' % (L['p'], L['w']) if L.get('checked') else '，那周导入时只用那周顾客没约走的空位（先保那周已约好的顾客）', pref_of(a)['text'], est_txt({'carry': 1}), '  ← 推荐' if lt.get('rec') else ''))
         if a.get('pref'):
             print('  顾客说方便的时间：%s' % (a['pref'] if isinstance(a['pref'], str) else a['pref'].get('text')))
         nx = next((x for x in r['rows'] if x['kind'] == '顺延到下周'), None)
         if nx and nx['ok']:
-            print('    next  顺延到下周%s %s 同一时间 %s，客服先问顾客；不挤占下周已约好的顾客%s' % (wd_of(nx['next']), nx['next'][5:], a['occ'], '  ← 推荐' if nx.get('rec') else ''))
+            print('    next  顺延到下周%s %s 同一时间 %s，客服先问顾客；不挤占下周已约好的顾客｜%s%s' % (wd_of(nx['next']), nx['next'][5:], a['occ'], est_txt({'carry': 1}), '  ← 推荐' if nx.get('rec') else ''))
         ak = next((x for x in r['rows'] if x['kind'] == '问顾客哪些时间方便'), None)
         if ak:
-            print('    ask   交给客服问顾客哪些时间方便；顾客说了，客服记下，程序查过能约就直接排%s' % ('  ← 推荐' if ak.get('rec') else ''))
-        print('    skip  这单不接（客服已联系顾客，顾客要取消）')
+            print('    ask   交给客服问顾客哪些时间方便；顾客说了，客服记下，程序查过能约就直接排｜%s%s' % (est_txt({'rebook': 1}, '结果未定，按改约估'), '  ← 推荐' if ak.get('rec') else ''))
+        print('    skip  这单不接（客服已联系顾客，顾客要取消）｜%s' % est_txt({'cancel': 1}))
         if a.get('declined'):
             print('  顾客拒绝过的时段（不再推荐）：' + '、'.join(x.replace('|', ' ') for x in a['declined']))
     print_waitlist(sid, wl)
@@ -1915,6 +1960,8 @@ def ev_label(ev):
         return '%s 顾客迟到 %s 分钟' % (ev['id'], ev['min'])
     if t == 'overrun':
         return '%s 超时 %s 分钟' % (ev['id'], ev['min'])
+    if t == 'cancel':
+        return '%s 顾客取消（%s）' % (ev['id'], ('%s %s %s' % (wd_of(ev['date']), ev['date'][5:], ev.get('occ', ''))) if ev.get('date') else '已排好的预约')
     return '%s %s 不可用' % (ev['w'], wd_of(ev['date']) + ' ' + ev['date'][5:])
 
 
@@ -1937,8 +1984,13 @@ def cmd_event(sid, args):
             ev = {'type': t, 'id': args[1], 'min': int(args[2])}
         elif t == 'room':
             ev = {'type': t, 'w': args[1], 'date': norm_date(S, args[2])}
+        elif t == 'cancel':
+            ev = {'type': t, 'id': args[1]}
+            a = next((x for x in st['cur']['a'] if x['id'] == args[1]), None)
+            if a:
+                ev.update({'date': a['date'], 'occ': a['occ'], 'c': a.get('c', '')})
         else:
-            die('变动类型只能是 leave / add / late / overrun / room')
+            die('变动类型只能是 leave / add / late / overrun / room / cancel')
     except IndexError:
         die('参数不够，用法见 python3 paiban.py --help')
     R = event_plans(S, st['cur'], ev)
@@ -1949,7 +2001,10 @@ def cmd_event(sid, args):
         parts = ['%s %s %s→%s' % (e, wd_of(d), a, b) for d, e, a, b in p['log']['shift']]
         parts += [('%s 新增给 %s' % (m[0], m[2])) if m[1] == '新增' else '%s %s→%s' % tuple(m) for m in p['log']['moved']]
         parts += ['%s 变成缺口（之后用 gaps 处理）' % g for g in p['log']['gaps']]
-        print('方案 %s%s：成本 %d（改班 %d×%s + 换人 %d×%s + 缺口 %d×%s）%s%s。内容：%s' % (p['key'], '  ← 成本最低' if p.get('rec') else '', p['cost'], len(p['log']['shift']), COST['shift'], len([m for m in p['log']['moved'] if m[1] != '新增']), COST['move'], len(p['log']['gaps']), COST['rebook'], '；需员工同意改班' if p['staff'] else '', ('；违反硬规则：' + '、'.join(p['ruleBad'])) if p.get('ruleBad') else '', '；'.join(parts) or '不需要改动'))
+        parts += ['%s 顾客取消，空出 %s %s %s（%s / %s），班次不动' % (x['id'], wd_of(x['date']), x['date'][5:], x['occ'], x['p'], x['w']) for x in p['log'].get('cancel', [])]
+        evc = {'shift': sum(1 for x in p['log']['shift'] if x[2] != '休息'), 'recall': sum(1 for x in p['log']['shift'] if x[2] == '休息'),
+               'move': len([m for m in p['log']['moved'] if m[1] != '新增']), 'rebook': len(p['log']['gaps'])}
+        print('方案 %s%s：成本 %d（改班 %d×%s + 换人 %d×%s + 缺口 %d×%s），%s%s%s。内容：%s' % (p['key'], '  ← 成本最低' if p.get('rec') else '', p['cost'], len(p['log']['shift']), COST['shift'], len([m for m in p['log']['moved'] if m[1] != '新增']), COST['move'], len(p['log']['gaps']), COST['rebook'], est_txt(evc, '缺口按改约估' if p['log']['gaps'] else ''), '；需员工同意改班' if p['staff'] else '', ('；违反硬规则：' + '、'.join(p['ruleBad'])) if p.get('ruleBad') else '', '；'.join(parts) or '不需要改动'))
     v = R.get('verify')
     if v:
         rp = R['plans'][0]
@@ -1964,6 +2019,17 @@ def cmd_event(sid, args):
             else:
                 tail = '推荐的方案 %s 成本 %d，就是最低的。' % (rp['key'], rp['cost'])
             print(head + tail + ('' if rp['ruleBad'] else '资质、撞单、班次、午休、工时、关门这 8 项硬规则全部通过。'))
+    if R.get('freed'):
+        ev['freed'] = R['freed']
+        # 记下取消那一刻这个工位上已有的单，之后看板才分得清哪些是“新补进来的”
+        ev['before'] = [x['id'] for x in st['cur']['a'] if x['res'] == '已分配' and x['date'] == R['freed']['date'] and x.get('w') == R['freed']['w'] and x['id'] != R['freed']['id']]
+        rf = R.get('refill') or []
+        if rf:
+            print('【补位】空出的时段可以补给：' + '；'.join('%s（%s，顾客 %s，%s %s，由 %s / %s 接待%s）' % (
+                x['id'], '候补这个时间' if x['kind'] == '候补' else '原时间就在这里、之前排不上', x['c'], x['occ'], x['proj'], x['p'], x['w'],
+                '，需改班' if x['change'] else '') for x in rf) + '。店长确认取消后，这些单会出现在缺口 / 候补的处理建议里，客服再跟顾客确认。')
+        else:
+            print('【补位】这个时段暂时没有候补或缺口顾客能补；时段先空着，之后新增预约可以直接用。')
     stab = stability(R['plans'])
     if stab:
         print('【稳不稳】' + stab)
@@ -2743,26 +2809,46 @@ def unit_prices(params=None):
     val = lambda m: 1 - float(p[m[2:]]) if m.startswith('1-') else float(p[m])
     out = {}
     for key, name, w, terms in COST_EVENTS:
-        rows = []
+        rows, raw = [], {'base': 0.0, 'risk': 0.0}
         for lab, layer, coef, mul, div in terms:
             v = coef
             for m in mul:
                 v *= val(m)
             for d in div:
                 v /= float(p[d]) or 1
+            raw[layer] += v
             rows.append({'label': lab, 'layer': layer, 'value': round(v, 2)})
-        base = round(sum(r['value'] for r in rows if r['layer'] == 'base'), 2)
-        risk = round(sum(r['value'] for r in rows if r['layer'] == 'risk'), 2)
-        out[key] = {'name': name, 'weight': w, 'terms': rows, 'base': base, 'risk': risk, 'total': round(base + risk, 2)}
+        # 显示用两位小数；合计金额用没四舍五入的单价算（_x），和看板页面上的重算结果一分不差
+        out[key] = {'name': name, 'weight': w, 'terms': rows, 'base': round(raw['base'], 2), 'risk': round(raw['risk'], 2),
+                    'total': round(raw['base'] + raw['risk'], 2), 'base_x': raw['base'], 'risk_x': raw['risk']}
     return out
 
 
 def cost_amounts(counts, params=None):
     """次数 × 单价：基础成本、风险估算、合计"""
     up = unit_prices(params)
-    base = round(sum(counts.get(k, 0) * up[k]['base'] for k in up), 2)
-    risk = round(sum(counts.get(k, 0) * up[k]['risk'] for k in up), 2)
+    base = round(sum(counts.get(k, 0) * up[k]['base_x'] for k in up), 2)
+    risk = round(sum(counts.get(k, 0) * up[k]['risk_x'] for k in up), 2)
     return {'base': base, 'risk': risk, 'amount': round(base + risk, 2)}
+
+
+def _money(x):
+    x = round(float(x), 1)
+    return ('%d' % x) if x == int(x) else ('%.1f' % x)
+
+
+def est_txt(counts, note=''):
+    """把一个方案涉及的事件次数换成估算金额（默认情景，单价同经营看板），给店长看“这么做大概花多少钱”。"""
+    a = cost_amounts(counts)
+    b, r = round(a['base'], 1), round(a['risk'], 1)          # 先把分项取一位小数，合计用分项相加，页面上加起来对得上
+    return '估算约 S$%s（基础 S$%s + 风险 S$%s%s）' % (_money(b + r), _money(b), _money(r), '；' + note if note else '')
+
+
+def _shift_ev(f):
+    """改派 / 改约时，接待的人要不要改班：休息日来上班 = 叫回，同一天换班次 = 改班"""
+    if not f or not f.get('change'):
+        return {}
+    return {'recall': 1} if f.get('from') in (None, '', '休息') else {'shift': 1}
 
 
 def _gap_reason(why):
@@ -2778,7 +2864,7 @@ def _gap_reason(why):
     return w or '其他'
 
 
-EV_REASON = {'leave': '员工请假', 'add': '临时新增预约', 'late': '顾客迟到', 'overrun': '项目超时', 'room': '工位不可用'}
+EV_REASON = {'leave': '员工请假', 'add': '临时新增预约', 'late': '顾客迟到', 'overrun': '项目超时', 'room': '工位不可用', 'cancel': '顾客取消'}
 
 
 def _mins(a, b):
@@ -2800,7 +2886,7 @@ def week_metrics(sid):
     own = [a for a in cur['a'] if not a.get('orig')]           # 本周自己的预约；上周顺延来的单在上周已经算过
     carry_in = [a for a in cur['a'] if a.get('orig')]
     want = lambda a: (B.get(a['id'], a)['date'], B.get(a['id'], a)['t'])
-    at_orig, rebook, carried, cancelled, open_ = [], [], [], [], []
+    at_orig, rebook, carried, cancelled, open_, cust_cancel = [], [], [], [], [], []
     for a in own:
         r = a['res']
         if r == '已分配':
@@ -2810,6 +2896,8 @@ def week_metrics(sid):
                 rebook.append(a['id'])
         elif r == '已顺延':
             carried.append(a['id'])
+        elif r == '已取消' and a.get('byCustomer'):
+            cust_cancel.append(a['id'])          # 顾客自己取消已排好的预约：不是排班造成的，不算排班变动成本
         elif r == '已取消':
             cancelled.append(a['id'])
         else:
@@ -2845,7 +2933,22 @@ def week_metrics(sid):
     for a in base['a']:
         if a['res'] == '缺口' and not a.get('orig'):
             affected[a['id']] = _gap_reason(a.get('why'))
+    # 补位：顾客取消空出的时段，后来有没有别的预约排进去（同一天、同一工位、时间重叠，且不是取消时就在那里的单）
+    freed_n, refilled = 0, []
     for ev in st.get('events', []):
+        E = ev.get('ev') or {}
+        if E.get('type') != 'cancel' or ev.get('choice') in (None, 'none') or not E.get('freed'):
+            continue
+        fr = E['freed']
+        freed_n += 1
+        s0, e0 = span({'occ': fr['occ']})
+        by = next((x['id'] for x in cur['a'] if x['res'] == '已分配' and x['id'] != fr['id'] and x['date'] == fr['date'] and x.get('w') == fr['w']
+                   and span(x)[0] < e0 and s0 < span(x)[1] and x['id'] not in E.get('before', [])), None)
+        if by:
+            refilled.append({'freed': fr['id'], 'by': by})
+    for ev in st.get('events', []):
+        if (ev.get('ev') or {}).get('type') == 'cancel':
+            continue                              # 顾客主动取消不算“受影响预约”
         for i in ev.get('affected', []):
             affected.setdefault(i, EV_REASON.get((ev.get('ev') or {}).get('type'), '临时变动'))
     curm = {a['id']: a for a in cur['a']}
@@ -2933,14 +3036,30 @@ def week_metrics(sid):
     w = S['settings']['cost']
     weighted = (counts['shift'] + counts['recall']) * w['shift'] + counts['move'] * w['move'] + (counts['rebook'] + counts['carry'] + counts['cancel']) * w['rebook']
     pct = lambda x: round(x / n, 4) if n else 0
+    # 看板“展开算式”用：每张本周预约最后的去向（每张只归一类），和初始草稿排上 / 没排上的是哪几张
+    mv_set = set(mv_ev)
+    fate = {'原时间排上': [i for i in at_orig if i not in mv_set], '换人，时间不变': [i for i in at_orig if i in mv_set],
+            '本周改到别的时间': list(rebook), '顺延到以后': list(carried), '顾客主动取消': list(cust_cancel),
+            '不接（顾客取消）': list(cancelled), '还没处理完': list(open_)}
+    baseline['bookedIds'] = [a['id'] for a in b_own if a['res'] == '已分配']
+    baseline['gapIds'] = {a['id']: _gap_reason(a.get('why')) for a in b_own if a['res'] != '已分配'}
+    # 数据更新时间：这一周的排班数据最后一次写入的时间（UTC+8，新加坡 / 台北同一时区）
+    try:
+        mt = os.path.getmtime(os.path.join(sdir(sid), 'state.json'))
+        updated = (datetime.datetime.utcfromtimestamp(mt) + datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+    except OSError:
+        updated = ''
     return {
-        'dataset': sid, 'week': S['days'][0], 'days': [S['days'][0], S['days'][-1]],
+        'dataset': sid, 'week': S['days'][0], 'days': [S['days'][0], S['days'][-1]], 'updated': updated, 'published': bool(st.get('published') and not st.get('dirty')),
+        'fate': fate,
         'status': ('已发布 V%d' % st['pubVer'] if st.get('published') and not st.get('dirty') else 'V%d 草稿' % st.get('ver', 1)),
         'baseline': baseline,
         'customer': {'total': n, 'atOrig': len(at_orig), 'satisfy': pct(len(at_orig)), 'rebookRate': pct(len(rebook)),
                      'booked': len(at_orig) + len(rebook), 'arranged': len(at_orig) + len(rebook) + len(carried),
                      'carryRate': pct(len(carried)), 'cancelRate': pct(len(cancelled)), 'open': len(open_),
-                     'avgTimes': avg_times, 'carryIn': len(carry_in), 'carryInBooked': sum(a['res'] == '已分配' for a in carry_in)},
+                     'avgTimes': avg_times, 'carryIn': len(carry_in), 'carryInBooked': sum(a['res'] == '已分配' for a in carry_in),
+                     'custCancel': len(cust_cancel), 'freed': freed_n, 'refilled': len(refilled), 'refillIds': refilled,
+                     'refillRate': round(len(refilled) / freed_n, 4) if freed_n else None},
         'labor': {'hours': round(tot_h, 2), 'service': round(tot_s, 2), 'util': round(tot_s / tot_h, 4) if tot_h else 0,
                   'balance': balance, 'balanceByRole': balance_by_role, 'shiftChanges': len(shift_chg), 'recalls': len(recall),
                   'changes': shift_chg + recall, 'staff': staff},

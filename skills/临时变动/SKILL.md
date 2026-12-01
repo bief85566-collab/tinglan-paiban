@@ -44,3 +44,5 @@ python3 agent_cli.py propose --dataset S01-20261116 \
 
 ## 5. 加急插单（W9）
 店长说“有一单复测要加急”：用 `python3 paiban.py urgent <dataset> 复测 [C099]` 找这一周最早能插进去的时间（不动别人的预约），把最早几个时间告诉店长；店长选定后走网页确认。编号 `U` 开头。
+
+python3 paiban.py event <dataset> cancel A0037        # 顾客取消已排好的预约：释放时段，输出【补位】候选

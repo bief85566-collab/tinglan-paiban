@@ -35,13 +35,14 @@ DATA = ROOT / "数据"
 
 STORES = ("S01", "S02", "S03")
 STORE_RE = re.compile(r"S0[1-3](?:-\d{8}(?:-\d+)?)?")
-ACTIONS = ("leave", "add", "late", "overrun", "room")
+ACTIONS = ("leave", "add", "late", "overrun", "room", "cancel")
 ACTION_LABEL = {
     "leave": "请假",
     "add": "新增预约",
     "late": "顾客迟到",
     "overrun": "项目超时",
     "room": "工位不可用",
+    "cancel": "顾客取消",
     "unknown": "未识别",
 }
 FIELD_ORDER = (
@@ -56,6 +57,7 @@ ACTION_ALIASES = {
     "迟到": "late",
     "超时": "overrun", "拖堂": "overrun",
     "工位不可用": "room", "room_unavailable": "room",
+    "取消": "cancel", "顾客取消": "cancel", "取消预约": "cancel",
 }
 
 
@@ -228,6 +230,9 @@ def _action_of(t: str) -> str | None:
         return "room"
     if ("工位" in t or "测听室" in t or "验配台" in t or "调试台" in t) and unavailable:
         return "room"
+    # 有预约编号又说取消 / 不来了 = 顾客取消已排好的预约（放在请假前面：这里的“不来”说的是顾客，不是员工）
+    if re.search(r"A\d{4}", t) and any(k in t for k in ("取消", "不来", "来不了", "不能来", "没法来", "不约", "不做了")):
+        return "cancel"
     if re.search(r"请.{0,4}假", t) or any(k in t for k in ("调休", "休假", "不来", "来不了", "不能来", "没法来", "病假", "休息")):
         return "leave"
     if any(k in t for k in STAFF_LATE_WORDS):
@@ -305,7 +310,7 @@ def build_system_prompt(meta: dict) -> str:
         f"项目：{projects}\n"
         "\n"
         "输出一个 JSON 对象，字段如下：\n"
-        '{"action":"leave|add|late|overrun|room|unknown","store":"S01",'
+        '{"action":"leave|add|late|overrun|room|cancel|unknown","store":"S01",'
         '"staff":"E01 或 null","date":"YYYY-MM-DD 或 null",'
         '"part":"全天|上午|下午 或 null","time":"HH:MM 或 null",'
         '"project":"项目名 或 null","appointment":"A0001 或 null",'
@@ -316,7 +321,7 @@ def build_system_prompt(meta: dict) -> str:
         "1. 店长说“周四”等星期几，按上面的本周日期换算成具体日期。\n"
         "2. 不确定的字段填 null，并写进 missing；绝对不要猜。\n"
         "3. 请假要知道 员工/日期/全天还是半天；新增要知道 日期/时间/项目；"
-        "迟到或超时要知 预约编号/分钟数；工位不可用要知道 工位/日期。\n"
+        "迟到或超时要知 预约编号/分钟数；工位不可用要知道 工位/日期；顾客取消已排好的预约（cancel）要知道 预约编号。\n"
         "4. missing 只能用这些字段名：staff/date/part/time/project/appointment/minutes/room。"
         "用户没明确说“全天/上午/下午”时，part 必须填 null 并把 part 放进 missing，不要自己猜成全天；"
         "迟到或超时没说分钟数时 minutes 填 null 并放进 missing。\n"
@@ -634,6 +639,12 @@ def validate(intent: dict, meta: dict) -> tuple[dict, bool]:
             missing.append("project")
         elif it["project"] not in meta["projects"]:
             invalid.append("项目 %s 不在 %s" % (it["project"], meta["store"]))
+    elif action == "cancel":
+        appt = it.get("appointment")
+        if not appt:
+            missing.append("appointment")
+        elif appt not in meta["appointments"]:
+            invalid.append("预约 %s 不在 %s" % (appt, meta["store"]))
     elif action in ("late", "overrun"):
         appt = it.get("appointment")
         if not appt:
@@ -708,6 +719,8 @@ def build_event_args(intent: dict) -> list[str]:
         return ["event", store, "overrun", intent["appointment"], str(intent["minutes"])]
     if action == "room":
         return ["event", store, "room", intent["room"], intent["date"]]
+    if action == "cancel":
+        return ["event", store, "cancel", intent["appointment"]]
     raise ValueError("未知的变动类型：%s" % action)
 
 

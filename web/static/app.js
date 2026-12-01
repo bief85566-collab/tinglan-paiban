@@ -32,7 +32,7 @@ const isMgr = () => S.role === 'manager';
 
 const VIEW_TITLE = { desk: '顾客服务', agent: '排班智能体', dashboard: '班表', gaps: '排班缺口', notices: '改约通知', log: '记录', imports: '导入记录', metrics: '经营看板' };
 const SHIFT_CLASS = { '全班': 'full', '早班': 'morning', '中班': 'mid', '休息': 'off', '请假': 'leave' };
-const ACTION_LABEL = { leave: '请假', add: '新增预约', late: '顾客迟到', overrun: '项目超时', room: '工位不可用' };
+const ACTION_LABEL = { leave: '请假', add: '新增预约', late: '顾客迟到', overrun: '项目超时', room: '工位不可用', cancel: '顾客取消' };
 const LOG_CAT = { '排班': 'C1', '导入': 'C1', '发布': 'C1', '缺口处理': 'C2', '临时变动': 'C3', '改约通知': 'C4' };
 const CAT_NAME = { C1: '周排班', C2: '缺口处理', C3: '临时变动', C4: '改约通知' };
 const ICON = {
