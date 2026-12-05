@@ -352,7 +352,7 @@ function nlHtml(r, idx, live) {
   return note + head + `我理解的是：<b>${esc(ACTION_LABEL[it.action] || '')}</b>。程序算出 ${plans.length} 个方案：` +
     plans.map((p) => `
       <div class="plan ${isRec(p) ? 'rec' : ''} ${p.bad ? 'bad' : ''}">
-        <div class="plan-top"><span class="plan-key">${esc(p.key)}</span><span class="plan-cost">成本 ${p.cost}</span>${isRec(p) ? '<span class="tag">推荐 · 最低成本</span>' : ''}${p.bad ? '<span class="tag warn">违反硬规则</span>' : ''}</div>
+        <div class="plan-top"><span class="plan-key">${esc(p.key)}</span><span class="plan-cost">${p.money ? esc(p.money.split('（')[0]) : '约 S$' + p.cost}${p.weight != null ? ' · 权重 ' + p.weight : ''}</span>${isRec(p) ? '<span class="tag">推荐 · 最低成本</span>' : ''}${p.bad ? '<span class="tag warn">违反硬规则</span>' : ''}</div>
         <div class="plan-content">${esc(p.content.replace(/；?违反硬规则：[^。]+/, ''))}</div>
         ${p.bad ? `<div class="plan-note">会违反：${esc(p.bad)}，不建议采用</div>` : ''}
         ${p.consent ? '<div class="plan-note">这个方案要改员工班次，请先征得员工同意</div>' : ''}
@@ -1142,7 +1142,7 @@ $('#permBtn').addEventListener('click', () => {
 });
 $('#demoResetBtn').addEventListener('click', () => {
   if (!isMgr()) return;
-  confirmDialog('恢复演示初始状态', '三家门店会回到刚拿到系统时的样子：<br>· 所有周的排班、留痕记录、导入记录、改约通知都清空<br>· “预约表收件箱”放回演示用的 4 周预约表（11-09、11-16、11-23、11-30），每家门店一套<br>· 回到首页后，智能体会自己去收件箱读下周的表并排班<br><br>现在的所有数据不会删除，会整体移进“演示重置备份”文件夹，需要时可以找回。', async () => {
+  confirmDialog('恢复演示初始状态', '三家门店会回到刚拿到系统时的样子：<br>· 所有周的排班、留痕记录、导入记录、改约通知都清空<br>· “预约表收件箱”里的表<b>保持不动</b>：回到首页后，智能体重新读收件箱里的表并排班（表有问题就先暂停）<br><br>现在的所有数据不会删除，会整体移进“演示重置备份”文件夹，需要时可以找回。', async () => {
     const { data } = await post('/api/demo/reset', {});
     if (!data.ok) throw new Error(data.error || '复原失败');
     try { Object.keys(sessionStorage).filter((k) => k.startsWith('tinglan.chat.')).forEach((k) => sessionStorage.removeItem(k)); } catch (e) { /* 忽略 */ }

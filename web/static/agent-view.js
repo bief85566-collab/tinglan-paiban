@@ -128,9 +128,18 @@ function notStarted(A) {
   return `这一周还没排，收件箱里也没有 ${A.label} 的预约表。先在顶部“导入预约表”上传。`;
 }
 
+function lockBanner(A) {
+  const b = (A.block || [])[0];
+  if (!b) return '';
+  return `<div class="ag-lock" style="margin:10px 0;color:#b42318;background:#fef3f2;border:1px solid #fda29b;border-radius:10px;padding:12px 14px;line-height:1.6">
+    <b>这一周先暂停：预约表 ${esc(b.file)} 有问题</b><br>${(b.errors || []).map((e) => esc(e)).join('<br>')}
+    <br><span style="color:#475467">表有问题时不排班、不出缺口建议，下面的旧草稿只能看，不能采纳、不能发布。请把预约表改好并保存，系统会自动重新读、重新排。</span></div>`;
+}
+
 function drawAgent() {
   const A = AG.data, run = A.run;
-  const openN = (A.proposals || []).length;
+  const locked = (A.block || []).length > 0;
+  const openN = locked ? 0 : (A.proposals || []).length;
   const cp = $('#agCompose');
   if (A.harness && cp && cp.dataset.harness !== '1') {
     cp.dataset.harness = '1';
@@ -143,8 +152,9 @@ function drawAgent() {
     <div class="ag-head">
       <div class="ag-avatar">听</div>
       <div class="ag-title"><b>听澜排班智能体</b><span>${esc(A.store)} · ${esc(A.label)} · 自己读表、自己排班、你来拍板</span></div>
-      <div class="ag-actions">${mode}${A.harness || !isMgr() ? '' : (A.kpi ? `<button class="btn ghost sm" id="agRerun" ${A.running ? 'disabled' : ''}>${A.kpi.gaps ? '生成处理建议' : '让智能体看一遍'}</button>` : `<button class="btn primary sm" id="agStart" ${A.running ? 'disabled' : ''}>开始排这一周</button>`)}</div>
+      <div class="ag-actions">${mode}${A.harness || !isMgr() ? '' : (A.kpi ? `<button class="btn ghost sm" id="agRerun" ${A.running || locked ? 'disabled' : ''}>${A.kpi.gaps ? '生成处理建议' : '让智能体看一遍'}</button>` : `<button class="btn primary sm" id="agStart" ${A.running || locked ? 'disabled' : ''}>开始排这一周</button>`)}</div>
     </div>
+    ${lockBanner(A)}
     ${isMgr() && openN ? `<div class="ag-confirm-bar"><button class="btn primary" id="agConfirmTop">有 ${openN} 件待确认 · 逐件处理</button></div>` : ''}
     ${A.harness ? '<div class="ag-llm-hint">这一版由 Harness 窗口里的智能体负责对话和提建议。在那边说“帮我排这一周”“处理缺口”，这里只显示进度和待你确认的事。</div>'
       : (A.llm.on || !isMgr() ? '' : '<div class="ag-llm-hint">这次没接 DeepSeek：关掉终端，重新双击“启动.command”，按提示粘贴 DeepSeek Key（只存钥匙串）。没 Key 也能先按固定流程跑。</div>')}
@@ -153,6 +163,14 @@ function drawAgent() {
   const gc = $('#agConfirmTop'); if (gc) gc.addEventListener('click', goConfirm);
   const rr = $('#agRerun'); if (rr) rr.addEventListener('click', async () => { const { data } = await post('/api/agent/run', { store: S.base, week: S.week, trigger: 'manual' }); if (data.started) { toast('智能体开始重新检查'); agentPoll(); setTimeout(agentRefresh, 200); } else toast(data.reason || '没有启动', true); });
 
+  if (locked) {
+    $('#agFlow').innerHTML = '<div class="empty"><b>这一周暂停中，没有排班</b>预约表改好并保存后，系统会自动重新读表、重新排班，排班过程和缺口会显示在这里。</div>';
+    $('#agAsk').innerHTML = '';
+    drawTodo(A); drawResult(A);
+    $('#agDeskDone') && ($('#agDeskDone').innerHTML = '');
+    $('#agDone') && ($('#agDone').innerHTML = '');
+    return;
+  }
   const steps = (run && run.steps) || [];
   const user = run && run.trigger === 'message' && run.text ? `<div class="ag-user"><span>你</span>${esc(run.text)}</div>` : '';
   // 前面几轮的对话（你说的 / 智能体的结论）放在上面，最新这一轮的步骤在下面
@@ -193,6 +211,11 @@ function propHead(p) {
 }
 
 function drawTodo(A) {
+  if ((A.block || []).length) {
+    $('#agTodo').innerHTML = `<div class="card-head"><div><h3>待你确认 <span class="count">暂停</span></h3><div class="sub">预约表有问题，先改表</div></div></div>
+      <div class="card-body"><div class="empty"><b>这一周暂停中</b>预约表改好并保存后，系统会重新读、重新排，再把要你确认的事放到这里。</div></div>`;
+    return;
+  }
   const ps = A.proposals || [];
   $('#agTodo').innerHTML = `
     <div class="card-head"><div><h3>待你确认 <span class="count">${ps.length}</span></h3><div class="sub">一件一件来，点一下就能采纳</div></div></div>
@@ -264,7 +287,7 @@ async function renderConfirmView() {
   const main = p.kind === 'resolve'
     ? `<div class="confirm-main">${p.choice === 'skip' ? '这单不接，顾客取消。' : esc(p.text || '')}${p.rec ? ' <span class="tag">程序推荐</span>' : ''}</div>${p.why ? `<div class="confirm-why">${esc(p.why)}</div>` : ''}`
     : p.kind === 'apply'
-      ? `<div class="confirm-main">方案 ${esc(p.plan)} · 成本 ${p.cost}<div class="confirm-sub">${esc(p.content || '')}</div></div>${p.tried && p.tried.length ? `<div class="confirm-why">${esc(p.why || '')}</div>` : ''}${p.consent ? '<div class="plan-note">要改员工班次，请先征得员工同意</div>' : ''}${p.verify ? `<div class="verify"><b>✓ 已检验</b>${esc(p.verify)}</div>` : ''}${p.stab ? `<div class="verify stab"><b>稳不稳</b>${esc(p.stab)}</div>` : ''}`
+      ? `<div class="confirm-main">方案 ${esc(p.plan)} · ${p.money ? esc(p.money) : '约 S$' + p.cost}${p.weight != null ? ` · 权重 ${p.weight}` : ''}<div class="confirm-sub">${esc(p.content || '')}</div>${(p.items || []).length ? `<ul class="confirm-sub" style="margin:6px 0 0 18px;padding:0">${p.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>${p.tried && p.tried.length ? `<div class="confirm-why">${esc(p.why || '')}</div>` : ''}${p.consent ? '<div class="plan-note">要改员工班次，请先征得员工同意</div>' : ''}${p.verify ? `<div class="verify"><b>✓ 已检验</b>${esc(p.verify)}</div>` : ''}${p.stab ? `<div class="verify stab"><b>稳不稳</b>${esc(p.stab)}</div>` : ''}`
       : p.kind === 'publish'
         ? `<div class="confirm-main">发布后员工才能看到；发布后的版本只读。<div class="confirm-sub">${esc(p.status_text || '')}</div></div>
            <label class="check"><input type="checkbox" id="cfC1"> 下周上班的人和实际一致（请假、调休都已录进系统）</label>
@@ -334,18 +357,32 @@ async function agentDecide(id, decision, choice, checks) {
   await agentRefresh();
 }
 
+function durfillNote(A) {
+  const d = A.durfill || {};
+  if (!(d.rows || []).length) return '';
+  const list = d.rows.map((r) => `${esc(r.id)}（${esc(r.date.slice(5))} ${esc(r.t)} ${esc(r.proj)}）表里没填时长，已按${esc(r.proj)}标准 ${esc(r.dur)} 分钟补上`).join('<br>');
+  return d.acked
+    ? `<div style="margin-top:10px;color:#05603a;background:#ecfdf3;border:1px solid #abefc6;border-radius:8px;padding:8px 10px;line-height:1.6"><b>按标准时长补的 ${d.rows.length} 单，店长已核对（${esc(d.acked)}）</b><br>${list}</div>`
+    : `<div style="margin-top:10px;color:#93370d;background:#fffaeb;border:1px solid #fedf89;border-radius:8px;padding:8px 10px;line-height:1.6"><b>有 ${d.rows.length} 单表里没填时长，系统按项目标准时长补上了，请核对：</b><br>${list}
+      ${isMgr() ? '<div style="margin-top:6px"><button class="btn ghost sm" id="durAck">我已核对</button> <span style="color:#667085">不对就去改预约表，保存后系统会重新读</span></div>' : ''}</div>`;
+}
+
 function drawResult(A) {
   const k = A.kpi;
   const inbox = A.inbox || [];
   $('#agResult').innerHTML = `
     <div class="card-head"><div><h3>这一周的结果</h3><div class="sub">${esc(A.label)}${k ? ' · ' + esc(k.status) : ''}</div></div></div>
     <div class="card-body">
-      ${k ? `<div class="ag-kpis"><div><b>${k.total}</b><span>预约</span></div><div><b>${k.assigned}</b><span>已排上</span></div><div class="${k.gaps ? 'hot' : ''}"><b>${k.gaps}</b><span>缺口</span></div><div class="${k.pending ? 'warm' : ''}"><b>${k.pending}</b><span>等顾客回复</span></div></div>
+      ${(A.block || []).length ? '<div class="empty" style="padding:14px 0"><b>这一周暂停中</b>预约表有问题，没有排班，也不显示缺口。</div>' : k ? `<div class="ag-kpis"><div><b>${k.total}</b><span>预约</span></div><div><b>${k.assigned}</b><span>已排上</span></div><div class="${k.gaps ? 'hot' : ''}"><b>${k.gaps}</b><span>缺口</span></div><div class="${k.pending ? 'warm' : ''}"><b>${k.pending}</b><span>等顾客回复</span></div></div>
         <div class="ag-links"><button class="btn ghost sm" data-go="dashboard">看班表和记录</button><button class="btn ghost sm" data-go="log">留痕与下载</button>${k.pending ? '<button class="btn ghost sm" data-go="notices">改约通知</button>' : ''}</div>`
       : '<div class="empty" style="padding:14px 0">这一周还没有排班数据</div>'}
+      ${durfillNote(A)}
       <div class="ag-inbox"><b>收件箱</b> 预约表收件箱/${esc(A.store)}：${inbox.length ? inbox.map((f) => `${esc(f.file)}（${f.imported ? '已读取' : f.ok ? '还没读' : '读不懂'}）`).join('，') : '没有这一周的表'}</div>
+      ${inbox.filter((f) => !f.ok).map((f) => `<div class="note bad" style="margin-top:8px;color:#b42318;background:#fef3f2;border:1px solid #fecdca;border-radius:8px;padding:8px 10px"><b>${esc(f.file)} 没有导入，表里有问题：</b><br>${(f.errors || []).map((e) => esc(e)).join('<br>') || '读不懂这张表'}<br><span style="color:#667085">改好后保存，系统会重新读；改好之前继续用上一次导入的数据。</span></div>`).join('')}
     </div>`;
   $$('#agResult [data-go]').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
+  const da = $('#durAck');
+  if (da) da.addEventListener('click', async () => { const { data } = await post('/api/durfill/ack', { store: S.base, week: S.week }); if (data.ok) { toast('已记录：店长核对了按标准时长补的预约'); agentRefresh(); } else toast(data.error || '没记上', true); });
 }
 
 function carriedInLine() {

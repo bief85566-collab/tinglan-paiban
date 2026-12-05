@@ -31,6 +31,7 @@ OUT = os.path.join(ROOT, '结果')
 WD = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 LUNCH_FROM, LUNCH_TO, LUNCH_LEN, WEEK_CAP = 690, 930, 60, 44
 COST = {'shift': 1, 'move': 2, 'rebook': 10}
+COST_WEIGHT = dict(COST)                          # 门店设置里的三个权重（改班 / 换人 / 改约），不随“推荐口径”换成金额；临时变动检验时和金额一起比
 COST_BASIS = '权重'                                 # 门店设置“推荐口径”填“金额”时，COST 换成估算单价（新元）     # 改班、换人、改约的成本；按门店在 数据/门店设置.csv 里设
 SETTINGS_FILE = os.path.join(DATA, '门店设置.csv')
 HOLIDAY_FILE = os.path.join(DATA, '公众假期.csv')
@@ -137,6 +138,8 @@ def apply_settings(cfg):
     global WEEK_CAP, COST_BASIS
     WEEK_CAP = cfg['weekCap']
     COST.update({k: int(v) if float(v).is_integer() else v for k, v in cfg['cost'].items()})
+    COST_WEIGHT.clear()
+    COST_WEIGHT.update(COST)
     COST_BASIS = cfg.get('basis', '权重')
     if COST_BASIS == '金额':
         # 按钱选方案：改班、换人、改约（缺口最后多半要改约）各取一次的估算单价（默认情景：基础 + 风险），取整到新元。
@@ -1379,7 +1382,7 @@ def event_plans(S, cur0, ev):
         a['res'], a['p'], a['w'], a['note'], a['byCustomer'] = '已取消', '', '', '顾客取消', True
         if base['s'][a['date']].get(freed['p']) == '全班':
             base['lunch'][a['date'] + freed['p']] = lunch_of(base, a['date'], freed['p'])
-        plan = {'next': base, 'log': {'shift': [], 'moved': [], 'gaps': [], 'cancel': [freed]}, 'cost': 0, 'staff': False, 'key': 'A'}
+        plan = {'next': base, 'log': {'shift': [], 'moved': [], 'gaps': [], 'cancel': [freed]}, 'cost': 0, 'money': 0, 'weight': 0, 'staff': False, 'key': 'A'}
         rules, _ = check(S, base)
         plan['ruleBad'] = [r['rule'] for r in rules if not r['ok'] and not r['rule'].startswith('先约先得')]
         if not plan['ruleBad']:
@@ -1474,27 +1477,40 @@ def event_plans(S, cur0, ev):
         if not any(len(p['log']['gaps']) == len(order) for p in plans):
             plans.append({'next': C, 'log': {'shift': [], 'moved': [], 'gaps': [x['id'] for x in order]}, 'cost': len(order) * COST['rebook'], 'staff': False})
     # 检验：穷举所有可行安排，看推荐方案是不是成本最低；找到更便宜的就补成一个新方案
+    # 检验：按金额、按权重各穷举一遍所有可行安排；哪一套找到了比现有方案更低的，就补成一个新方案
     verify = None
+    for p in plans:
+        p['money'], p['weight'] = plan_money(p['log']), plan_weight(p['log'])
     if order:
-        best, stats = exact_best(S, base, order, t)
-        greedy_min = min(p['cost'] for p in plans)
-        added = False
-        if best and best['cost'] < greedy_min:
-            plans.append(best)
-            added = True
-        verify = {'leaves': stats['leaves'], 'nodes': stats['nodes'], 'capped': stats['capped'],
-                  'best': best['cost'] if best else None, 'added': added, 'n': len(order)}
+        um = unit_money()
+        bm, sm = _exact_with(S, base, order, t, {'shift': um['shift'], 'move': um['move'], 'rebook': um['rebook']})
+        bw, sw = _exact_with(S, base, order, t, {k: COST_WEIGHT[k] for k in ('shift', 'move', 'rebook')})
+        added = []
+        for b, metric in ((bm, 'money'), (bw, 'weight')):
+            if not b:
+                continue
+            b['money'], b['weight'] = plan_money(b['log']), plan_weight(b['log'])
+            if b[metric] < min(p[metric] for p in plans) - 1e-9 and not any(p['log'] == b['log'] for p in plans):
+                plans.append(b)
+                added.append(metric)
+        verify = {'leaves': sm['leaves'] + sw['leaves'], 'nodes': sm['nodes'] + sw['nodes'], 'capped': sm['capped'] or sw['capped'],
+                  'moneyBest': bm['money'] if bm else None, 'weightBest': bw['weight'] if bw else None,
+                  'best': bm['money'] if bm else None, 'added': bool(added), 'addedBy': added, 'n': len(order)}
+    for p in plans:
+        p['cost'] = p['money']      # 推荐按金额
     for i, p in enumerate(plans):
         p['key'] = chr(65 + i)
         rules, _ = check(S, p['next'])
         p['ruleBad'] = [r['rule'] for r in rules if not r['ok'] and not r['rule'].startswith('先约先得')]
     # 违反硬规则的方案排到后面，不当推荐
-    plans.sort(key=lambda p: (bool(p['ruleBad']), p['cost']))
+    plans.sort(key=lambda p: (bool(p['ruleBad']), p['money'], p['weight']))
     if not plans[0]['ruleBad']:
         plans[0]['rec'] = True
     if verify:
         verify['recKey'] = plans[0]['key']
         verify['exact'] = bool(verify['added'])
+        ok = [p for p in plans if not p['ruleBad']]
+        verify['weightLowKey'] = min(ok, key=lambda p: (p['weight'], p['money']))['key'] if ok else None
     return {'affected': [x['id'] for x in order], 'plans': plans, 'date': d, 'verify': verify}
 
 
@@ -2000,24 +2016,39 @@ def cmd_event(sid, args):
     for p in R['plans']:
         parts = ['%s %s %s→%s' % (e, wd_of(d), a, b) for d, e, a, b in p['log']['shift']]
         parts += [('%s 新增给 %s' % (m[0], m[2])) if m[1] == '新增' else '%s %s→%s' % tuple(m) for m in p['log']['moved']]
-        parts += ['%s 变成缺口（之后用 gaps 处理）' % g for g in p['log']['gaps']]
+        parts += ['%s 变成缺口（之后在缺口里处理，多半要改约）' % g for g in p['log']['gaps']]
         parts += ['%s 顾客取消，空出 %s %s %s（%s / %s），班次不动' % (x['id'], wd_of(x['date']), x['date'][5:], x['occ'], x['p'], x['w']) for x in p['log'].get('cancel', [])]
         evc = {'shift': sum(1 for x in p['log']['shift'] if x[2] != '休息'), 'recall': sum(1 for x in p['log']['shift'] if x[2] == '休息'),
                'move': len([m for m in p['log']['moved'] if m[1] != '新增']), 'rebook': len(p['log']['gaps'])}
-        print('方案 %s%s：成本 %d（改班 %d×%s + 换人 %d×%s + 缺口 %d×%s），%s%s%s。内容：%s' % (p['key'], '  ← 成本最低' if p.get('rec') else '', p['cost'], len(p['log']['shift']), COST['shift'], len([m for m in p['log']['moved'] if m[1] != '新增']), COST['move'], len(p['log']['gaps']), COST['rebook'], est_txt(evc, '缺口按改约估' if p['log']['gaps'] else ''), '；需员工同意改班' if p['staff'] else '', ('；违反硬规则：' + '、'.join(p['ruleBad'])) if p.get('ruleBad') else '', '；'.join(parts) or '不需要改动'))
+        print('方案 %s%s：成本 %s 新元 · 权重 %s（改班 %d 次、换人 %d 次、缺口 %d 个），%s%s%s。内容：%s' % (p['key'], '  ← 成本最低（按金额）' if p.get('rec') else '', _money(p['money']), '%g' % p['weight'], evc['shift'] + evc['recall'], evc['move'], evc['rebook'], est_sum_txt(evc, '缺口按改约估' if p['log']['gaps'] else ''), '；需员工同意改班' if p['staff'] else '', ('；违反硬规则：' + '、'.join(p['ruleBad'])) if p.get('ruleBad') else '', '；'.join(parts) or '不需要改动'))
+        # 分项：每个受影响的预约 / 每次改班大概花多少钱（单价同经营看板，默认情景）
+        items = ['%s %s %s→%s：%s %s' % (e, wd_of(d), a, b, '叫回' if a == '休息' else '改班', est_txt({'recall' if a == '休息' else 'shift': 1})) for d, e, a, b in p['log']['shift']]
+        items += ['%s %s→%s：换人 %s' % (m[0], m[1], m[2], est_txt({'move': 1})) for m in p['log']['moved'] if m[1] != '新增']
+        items += ['%s 变成缺口：之后多半要改约，按改约 %s' % (g, est_txt({'rebook': 1})) for g in p['log']['gaps']]
+        if items:
+            print('【分项 %s】%s' % (p['key'], '；'.join(items)))
     v = R.get('verify')
     if v:
         rp = R['plans'][0]
         if v['capped']:
             print('【检验】组合太多，程序试了 %d 步还没试完，不能保证方案 %s 一定最优。' % (v['nodes'], rp['key']))
         else:
-            head = '【检验】受影响 %d 张预约，程序把每张的所有可行安排（谁接、用哪个工位、要不要改班，或留作缺口）都试了一遍，最低成本是 %d。' % (v['n'], v['best'])
+            head = '【检验】受影响 %d 张预约，程序把每张的所有可行安排（谁接、用哪个工位、要不要改班，或留作缺口）按金额、按权重各试了一遍。' % v['n']
             if rp['ruleBad']:
                 tail = '但所有方案都会违反硬规则（%s），程序不推荐任何一个，请店长人工处理（比如调整午休时间或把这单改约）。' % '、'.join(rp['ruleBad'])
-            elif v['added']:
-                tail = '原来的快速算法没找到这个最低成本，已补上方案 %s。' % rp['key']
+            elif v['moneyBest'] is None or v['weightBest'] is None:
+                tail = '没有找到任何可行安排，请店长人工处理。'
             else:
-                tail = '推荐的方案 %s 成本 %d，就是最低的。' % (rp['key'], rp['cost'])
+                W = COST_WEIGHT
+                wtxt = '按权重（改班 %g、换人 %g、改约 %g）' % (W['shift'], W['move'], W['rebook'])
+                mt = '按金额：所有安排里最低 S$%s，推荐的方案 %s 是 S$%s，就是最低的。' % (_money(v['moneyBest']), rp['key'], _money(rp['money']))
+                if abs(rp['weight'] - v['weightBest']) < 1e-9:
+                    wt = '%s：最低 %g，方案 %s 是 %g，也是最低的。' % (wtxt, v['weightBest'], rp['key'], rp['weight'])
+                else:
+                    wl = next(p for p in R['plans'] if p['key'] == v['weightLowKey'])
+                    wt = '%s：最低 %g，是方案 %s（S$%s）；推荐的方案 %s 是 %g，按权重不是最低。两种算法结论不一致，按金额推荐方案 %s。' % (
+                        wtxt, v['weightBest'], wl['key'], _money(wl['money']), rp['key'], rp['weight'], rp['key'])
+                tail = mt + wt + ('（原来的快速算法没找到最低的安排，已补上。）' if v['added'] else '')
             print(head + tail + ('' if rp['ruleBad'] else '资质、撞单、班次、午休、工时、关门这 8 项硬规则全部通过。'))
     if R.get('freed'):
         ev['freed'] = R['freed']
@@ -2033,22 +2064,25 @@ def cmd_event(sid, args):
     stab = stability(R['plans'])
     if stab:
         print('【稳不稳】' + stab)
-    st['pending'] = {'label': lab, 'ev': ev, 'affected': R.get('affected', []), 'time': now(), 'plans': [{'key': p['key'], 'cost': p['cost'], 'next': p['next'], 'staff': p['staff'], 'gaps': p['log']['gaps']} for p in R['plans']]}
+    st['pending'] = {'label': lab, 'ev': ev, 'affected': R.get('affected', []), 'time': now(), 'plans': [{'key': p['key'], 'cost': p['cost'], 'money': p.get('money'), 'weight': p.get('weight'), 'next': p['next'], 'staff': p['staff'], 'gaps': p['log']['gaps']} for p in R['plans']]}
     with open(os.path.join(sdir(sid), 'state.json'), 'w', encoding='utf-8') as f:
         json.dump(st, f, ensure_ascii=False)
     print('以上只是方案，班表没有改。店长确认后运行：apply %s <方案字母>，或 apply %s none（只记录、不改班表）。' % (sid, sid))
 
 
 def stability(plans):
-    """推荐方案在多大范围内不变：每次只动一个权重（另外两个不变），和列出的其他方案比，算出推荐会换掉的那个点。
-    这样每次录入临时变动都自动给出这一场景的敏感性区间，不用事先穷举所有场景。"""
+    """推荐方案稳不稳：推荐按金额定，所以看“单价估高 / 估低多少，推荐会换掉”。
+    每次只动一个单价（另外两个不变），和列出的其他方案比，算出推荐会换掉的那个点。单价同方案卡（基础 + 风险，各取一位小数）。
+    权重（门店设置里的三个数）不影响推荐，只在【检验】里核对，不在这里分析。"""
     ok = [p for p in plans if not p.get('ruleBad')]
     rec = next((p for p in ok if p.get('rec')), None)
     if not rec or len(ok) < 2:
         return ''
     def cnt(p):
-        return {'shift': len(p['log']['shift']), 'move': len([m for m in p['log']['moved'] if m[1] != '新增']), 'rebook': len(p['log']['gaps'])}
-    w = {k: float(COST[k]) for k in ('shift', 'move', 'rebook')}
+        c = plan_counts(p['log'])
+        return {'shift': c['shift'] + c['recall'], 'move': c['move'], 'rebook': c['rebook']}
+    um = unit_money()
+    w = {k: float(um[k]) for k in ('shift', 'move', 'rebook')}
     c0 = cnt(rec)
     cost = lambda c: sum(w[k] * c[k] for k in w)
     name = {'shift': '改班', 'move': '换人', 'rebook': '改约'}
@@ -2057,35 +2091,35 @@ def stability(plans):
         if p is rec:
             continue
         c1 = cnt(p)
-        diff = cost(c1) - cost(c0)            # 其他方案比推荐贵多少
+        diff = cost(c1) - cost(c0)            # 其他方案比推荐贵多少（新元）
         for k in w:
             dk = c1[k] - c0[k]
             if dk == 0:
                 continue
-            t = w[k] - diff / dk               # 这个权重到 t 时两者一样贵
-            if dk > 0 and t > 0:               # 对方用这种做法更多：权重降到 t 以下，对方变便宜
+            t = w[k] - diff / dk               # 这个单价到 t 时两者一样贵
+            if dk > 0 and t > 0:               # 对方用这种做法更多：单价降到 t 以下，对方变便宜
                 if k not in lo or t > lo[k][0]:
                     lo[k] = (t, p['key'])
-            elif dk < 0:                       # 对方用这种做法更少：权重升到 t 以上，对方变便宜
+            elif dk < 0:                       # 对方用这种做法更少：单价升到 t 以上，对方变便宜
                 if k not in hi or t < hi[k][0]:
                     hi[k] = (t, p['key'])
-    f = lambda x: ('%g' % round(x, 2))
+    f = lambda x: 'S$' + _money(x)
     parts, near = [], None
     for k in w:
         seg = []
         if k in lo:
             seg.append('低于 %s 换成方案 %s' % (f(lo[k][0]), lo[k][1]))
             r = (w[k] - lo[k][0]) / w[k]
-            near = min(near or (9, ''), (r, '%s权重只要从 %s 降到 %s 以下' % (name[k], f(w[k]), f(lo[k][0]))))
+            near = min(near or (9, ''), (r, '%s单价只要从 %s 降到 %s 以下' % (name[k], f(w[k]), f(lo[k][0]))))
         if k in hi:
             seg.append('高于 %s 换成方案 %s' % (f(hi[k][0]), hi[k][1]))
             r = (hi[k][0] - w[k]) / w[k]
-            near = min(near or (9, ''), (r, '%s权重只要从 %s 升到 %s 以上' % (name[k], f(w[k]), f(hi[k][0]))))
-        parts.append('%s权重（现在 %s）：%s' % (name[k], f(w[k]), '；'.join(seg) if seg else '怎么改都不影响'))
+            near = min(near or (9, ''), (r, '%s单价只要从 %s 升到 %s 以上' % (name[k], f(w[k]), f(hi[k][0]))))
+        parts.append('%s单价（现在 %s）：%s' % (name[k], f(w[k]), '；'.join(seg) if seg else '怎么改都不影响'))
     tip = ''
     if near:
-        tip = '最容易变的一项：%s，推荐就会变%s。' % (near[1], '（变动不到一半，这个推荐对权重比较敏感，建议店长多看一眼另一个方案）' if near[0] < 0.5 else '')
-    return '每次只改一个权重时，方案 %s 一直是推荐，除非——%s。%s' % (rec['key'], '；'.join(parts), tip)
+        tip = '最容易变的一项：%s，推荐就会变%s。' % (near[1], '（变动不到一半，这个推荐对单价估算比较敏感，建议店长多看一眼另一个方案）' if near[0] < 0.5 else '')
+    return '推荐按金额定。每次只改一个单价时，方案 %s 一直是推荐，除非——%s。%s' % (rec['key'], '；'.join(parts), tip)
 
 
 def cmd_apply(sid, args):
@@ -2114,8 +2148,8 @@ def cmd_apply(sid, args):
     st['pending'] = None
     touch(st, 'C3 ' + pd['label'])
     save_state(sid, st, S)
-    log(sid, st, '临时变动', '%s；选方案 %s（成本 %d）%s' % (pd['label'], k, p['cost'], '；员工已同意改班' if p['staff'] else ''))
-    print('已写入 V%d 草稿：%s，方案 %s。%s' % (st['ver'], pd['label'], k, ('新增缺口 %s，请用 gaps 处理。' % '、'.join(p['gaps'])) if p['gaps'] else ''))
+    log(sid, st, '临时变动', '%s；选方案 %s（约 S$%s · 权重 %s）%s' % (pd['label'], k, _money(p.get('money', p['cost']) or 0), '%g' % p['weight'] if p.get('weight') is not None else '—', '；员工已同意改班' if p['staff'] else ''))
+    print('已写入 V%d 草稿：%s，方案 %s。%s' % (st['ver'], pd['label'], k, ('新增缺口 %s，请在缺口里处理。' % '、'.join(p['gaps'])) if p['gaps'] else ''))
     print('提醒：草稿要店长发布（publish %s --confirm）后才生效。' % sid)
 
 
@@ -2842,6 +2876,49 @@ def est_txt(counts, note=''):
     a = cost_amounts(counts)
     b, r = round(a['base'], 1), round(a['risk'], 1)          # 先把分项取一位小数，合计用分项相加，页面上加起来对得上
     return '估算约 S$%s（基础 S$%s + 风险 S$%s%s）' % (_money(b + r), _money(b), _money(r), '；' + note if note else '')
+
+
+def est_sum_txt(counts, note=''):
+    """和 est_txt 一样，但合计 = 每一项先取一位小数再相加，跟【分项】里逐条列的金额加起来一分不差"""
+    up = unit_prices()
+    b = sum(n * round(up[k]['base_x'], 1) for k, n in counts.items() if n)
+    r = sum(n * round(up[k]['risk_x'], 1) for k, n in counts.items() if n)
+    b, r = round(b, 1), round(r, 1)
+    return '估算约 S$%s（基础 S$%s + 风险 S$%s%s）' % (_money(b + r), _money(b), _money(r), '；' + note if note else '')
+
+
+def unit_money():
+    """每类事件一次多少钱：基础、风险各取一位小数再相加（和缺口卡、【分项】里显示的单价一致）"""
+    up = unit_prices()
+    return {k: round(round(up[k]['base_x'], 1) + round(up[k]['risk_x'], 1), 1) for k in up}
+
+
+def plan_counts(log):
+    return {'shift': sum(1 for x in log['shift'] if x[2] != '休息'), 'recall': sum(1 for x in log['shift'] if x[2] == '休息'),
+            'move': len([m for m in log['moved'] if m[1] != '新增']), 'rebook': len(log['gaps'])}
+
+
+def plan_money(log):
+    """方案花多少钱（新元，默认情景，缺口按改约估）"""
+    um, c = unit_money(), plan_counts(log)
+    return round(sum(n * um[k] for k, n in c.items()), 1)
+
+
+def plan_weight(log):
+    """方案的权重分：改班（含叫回）× 改班权重 + 换人 × 换人权重 + 缺口 × 改约权重（门店设置里的三个数）"""
+    w, c = COST_WEIGHT, plan_counts(log)
+    return round((c['shift'] + c['recall']) * w['shift'] + c['move'] * w['move'] + c['rebook'] * w['rebook'], 2)
+
+
+def _exact_with(S, base, order, t, table):
+    """用指定的一套成本（金额或权重）穷举，算完把 COST 还原"""
+    saved = dict(COST)
+    COST.update(table)
+    try:
+        return exact_best(S, base, order, t)
+    finally:
+        COST.clear()
+        COST.update(saved)
 
 
 def _shift_ev(f):

@@ -212,7 +212,8 @@ class Soft(unittest.TestCase):
             if rows:
                 self.assertEqual(rec['cost'], min(r['cost'] for r in rows))
                 msgs.append('%s 推荐“%s”成本 %s' % (a['id'], rec['kind'], rec['cost']))
-        # 对照例：把 E01 周四全天请假的两个方案拿来比，改约权重从 10 降到 2，推荐必须从 A 换成 B
+        # 对照例（12-05 起的规则）：临时变动按金额推荐，同时按权重检验。
+        # 把改约权重从 10 降到 2：按金额推荐不变（还是 A），但检验里必须写出“按权重最低的是另一个方案、两种算法结论不一致”
         for g in [a['id'] for a in self.st['cur']['a'] if a['res'] == '缺口']:
             run('resolve', 'S01', g, 'skip')
         run('publish', 'S01', '--confirm')
@@ -220,8 +221,8 @@ class Soft(unittest.TestCase):
         raw = f.read_bytes()
         def rec_of():
             out = run('event', 'S01', 'leave', 'E01', self.S['days'][3], '全天')[1]
-            m = re.search(r'方案 (\w)\s+← 成本最低：成本 (\d+)', out)
-            return m.groups() if m else None, '就是最低的' in out
+            m = re.search(r'方案 (\w)\s+← 成本最低（按金额）：成本 ([\d.]+) 新元 · 权重 ([\d.]+)', out)
+            return m.groups() if m else None, out
         try:
             r10, ok10 = rec_of()
             rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'))))
@@ -236,9 +237,10 @@ class Soft(unittest.TestCase):
             r2, ok2 = rec_of()
         finally:
             f.write_bytes(raw)
-        flip = r10 and r2 and r10[0] == 'A' and r2[0] == 'B' and ok10 and ok2
+        flip = bool(r10 and r2 and r10[0] == r2[0] and '就是最低的' in ok10 and '也是最低的' in ok10
+                    and '两种算法结论不一致，按金额推荐方案 %s' % r2[0] in ok2)
         record('S2', '成本最低', bool(flip),
-               'E01 周四全天请假：改约权重 10 时推荐方案 %s（成本 %s）；改成 2 后，原方案不再最低 → 推荐换成方案 %s（成本 %s），没有死守旧推荐' % (r10[0], r10[1], r2[0], r2[1]) if flip else '没有按权重换推荐：%s / %s' % (r10, r2),
+               'E01 周四全天请假：按金额推荐方案 %s（S$%s，权重 %s），金额、权重都是最低；把改约权重改成 2 后，按金额仍推荐方案 %s，检验里写明“按权重最低的是另一个方案，两种算法结论不一致”' % (r10[0], r10[1], r10[2], r2[0]) if flip else '金额 / 权重双重检验没按规则提示：%s / %s' % (r10, r2),
                good=bool(msgs), good_note='；'.join(msgs) + '（成本口径：改班 %s、换人 %s、改约 %s）' % (P.COST['shift'], P.COST['move'], P.COST['rebook']))
         self.assertTrue(flip)
 
@@ -506,7 +508,7 @@ class Flow(unittest.TestCase):
         e = next(x['id'] for x in self.S['staff'] if x['role'] == '听力师')
         code, out = run('event', 'S01', 'leave', e, d, '全天')
         plans = [l for l in out.splitlines() if l.startswith('方案')]
-        shift = [l for l in plans if re.search(r'改班 [1-9]\d*×', l)]
+        shift = [l for l in plans if re.search(r'改班 [1-9]\d* 次', l)]
         ok = bool(shift) and all('需员工同意改班' in l for l in shift)
         noshift = [l for l in plans if l not in shift]
         good = all('需员工同意改班' not in l for l in noshift)
@@ -820,7 +822,7 @@ class Integrity(unittest.TestCase):
         A.STRICT_STORE = True
         block = not A._store_allowed({'store': 'S01'}, 'S02') and A._store_allowed({'store': 'S01'}, 'S01-20261123')
         A.STRICT_STORE = False
-        record('I1', '同店隔离', block, '打开 PAIBAN_STRICT_STORE=1 后，用 S01 的登录去请求 S02 → 被拒绝（演示版默认关着，方便切店）',
+        record('I1', '同店隔离', block, '打开 PAIBAN_STRICT_STORE=1 后，用 S01 的登录去请求 S02 → 被拒绝（12-05 起默认打开；设 PAIBAN_STRICT_STORE=0 才会关）',
                good=same, good_note='处理 S01 的缺口 → 只改 S01；S02 的文件一个字节都没变；S01 请求自己的 S01-20261123 → 放行')
         self.assertTrue(same and block)
 

@@ -149,10 +149,19 @@ def parse_plans(text: str) -> dict:
             verify = line[len("【检验】"):].strip()
         elif line.startswith("受影响的预约："):
             affected = line.split("：", 1)[1].strip()
-        m = re.match(r"方案\s+([A-Z]).*?成本\s+(\d+)", line)
+        mi = re.match(r"【分项\s+([A-Z])】(.*)", line)
+        if mi:
+            for p in plans:
+                if p["key"] == mi.group(1):
+                    p["items"] = [x.strip() for x in mi.group(2).split("；") if x.strip()]
+            continue
+        m = re.match(r"方案\s+([A-Z]).*?成本\s+([\d.]+)", line)
         if m:
             bad = re.search(r"违反硬规则：([^。]+)", line)
-            plans.append({"key": m.group(1), "cost": int(m.group(2)),
+            money = re.search(r"估算约 S\$[\d.]+（[^）]*）", line)
+            wt = re.search(r"权重\s+([\d.]+)", line)
+            plans.append({"key": m.group(1), "cost": float(m.group(2)), "weight": float(wt.group(1)) if wt else None,
+                          "money": money.group(0) if money else "", "items": [],
                           "content": (line.split("内容：", 1)[1].strip() if "内容：" in line else line.strip()),
                           "consent": "需员工同意改班" in line, "rec": "← 成本最低" in line,
                           "bad": bad.group(1) if bad else ""})
@@ -317,7 +326,7 @@ def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=No
     label = next((l.split("：", 1)[1] for l in out.splitlines() if l.startswith("临时变动：")), t)
     ctx.data["lastEvent"] = {"label": label, **r}
     rec = next((p for p in r["plans"] if p["rec"]), None)
-    ctx.step("tool", "算变动方案：" + label, "%d 个方案%s。%s" % (len(r["plans"]), "，推荐 %s（成本 %d）" % (rec["key"], rec["cost"]) if rec else "，没有可推荐的", r["verify"]))
+    ctx.step("tool", "算变动方案：" + label, "%d 个方案%s。%s" % (len(r["plans"]), "，推荐 %s（约 S$%g · 权重 %g）" % (rec["key"], rec["cost"], rec.get("weight") or 0) if rec else "，没有可推荐的", r["verify"]))
     refill = next((l[len("【补位】"):] for l in out.splitlines() if l.startswith("【补位】")), "")
     if refill:
         ctx.step("tool", "看谁能补进空出的时段", refill[:200])
@@ -396,8 +405,9 @@ def t_propose(ctx, items=None):
                 if p["kind"] == "apply":
                     p["status"] = "stale"
             added.append({"kind": "apply", "plan": key, "label": ev.get("label", ""), "content": pl["content"], "cost": pl["cost"],
+                          "money": pl.get("money", ""), "items": pl.get("items", []), "weight": pl.get("weight"),
                           "consent": pl["consent"], "bad": pl["bad"], "verify": ev.get("verify", ""), "stab": ev.get("stab", ""), "why": why,
-                          "options": [{"key": p["key"], "text": "成本 %d：%s" % (p["cost"], p["content"][:60]), "bad": p["bad"]} for p in ev.get("plans", [])]})
+                          "options": [{"key": p["key"], "text": "%s：%s" % ((p.get("money") or "").split("（")[0] or "约 S$%g" % p["cost"], p["content"][:60]), "bad": p["bad"]} for p in ev.get("plans", [])]})
         elif act == "publish":
             if not k:
                 errors.append("这一周还没排班，不能发布")
@@ -1014,7 +1024,7 @@ def run_fixed_message(ctx, text):
         t_ask_manager(ctx, "所有方案都会违反硬规则，需要你人工处理。" + r.get("verify", ""), [])
         return ""
     t_propose(ctx, [{"action": "apply_plan", "plan": rec["key"], "why": r.get("verify", "")}])
-    return "算好了，推荐方案 %s（成本 %d），请你确认。" % (rec["key"], rec["cost"])
+    return "算好了，推荐方案 %s（%s），请你确认。" % (rec["key"], (rec.get("money") or "").split("（")[0] or "约 S$%g" % rec["cost"])
 
 
 # ---------------------------------------------------------------- 对外：启动一轮
@@ -1023,6 +1033,8 @@ def needs_auto(store, week) -> tuple[bool, str]:
     d = load(ds)
     if ds in _RUNNING:
         return False, "正在运行"
+    if A.inbox_block(store, week):
+        return False, "预约表有问题，等人改好表"
     mine = [f for f in A.inbox_files(store) if f.get("week") == week and f["ok"]]
     if mine and not mine[-1].get("imported"):
         return True, "收件箱里有这一周的新表"
@@ -1114,8 +1126,8 @@ def _event_plans(data, p):
         return ev, ev["plans"]
     out = []
     for o in p.get("options") or []:
-        m = re.match(r"成本\s*(\d+)：(.*)", o.get("text", ""))
-        out.append({"key": o["key"], "cost": int(m.group(1)) if m else 0, "content": m.group(2) if m else o.get("text", ""),
+        m = re.match(r"(?:估算约 S\$|成本\s*)([\d.]+)：(.*)", o.get("text", ""))
+        out.append({"key": o["key"], "cost": float(m.group(1)) if m else 0, "content": m.group(2) if m else o.get("text", ""),
                     "consent": False, "bad": o.get("bad", ""), "rec": False})
     return ev, out
 
@@ -1125,15 +1137,15 @@ def _offer_plan(data, p, tried, why):
     ev, plans = _event_plans(data, p)
     left = sorted([x for x in plans if x["key"] not in tried and not x.get("bad")], key=lambda x: x["cost"])
     base = {"label": p.get("label", ""), "verify": p.get("verify", ""), "stab": p.get("stab", ""),
-            "options": p.get("options") or [{"key": x["key"], "text": "成本 %d：%s" % (x["cost"], x["content"][:60]), "bad": x.get("bad", "")} for x in plans]}
+            "options": p.get("options") or [{"key": x["key"], "text": "%s：%s" % ((x.get("money") or "").split("（")[0] or "约 S$%g" % x["cost"], x["content"][:60]), "bad": x.get("bad", "")} for x in plans]}
     if left:
         x = left[0]
         best = min((y["cost"] for y in plans if not y.get("bad")), default=x["cost"])
         data["proposals"].append(dict(base, id=uuid.uuid4().hex[:8], run="", status="open", time=_now(), by="程序（换下一个方案）", kind="apply",
-                                      plan=x["key"], content=x["content"], cost=x["cost"], consent=x.get("consent", False), bad=x.get("bad", ""), tried=list(tried),
-                                      why=(why + "这是剩下的方案里成本最低的：方案 %s，成本 %d%s。还有 %d 个方案可以看。" % (
-                                          x["key"], x["cost"], "（比最省的方案多 %d）" % (x["cost"] - best) if x["cost"] > best else "", len(left) - 1))))
-        return "%s已把方案 %s（成本 %d）放进“待你确认”。" % (why, x["key"], x["cost"])
+                                      plan=x["key"], content=x["content"], cost=x["cost"], money=x.get("money", ""), items=x.get("items", []), weight=x.get("weight"), consent=x.get("consent", False), bad=x.get("bad", ""), tried=list(tried),
+                                      why=(why + "这是剩下的方案里成本最低的：方案 %s，约 S$%g%s。还有 %d 个方案可以看。" % (
+                                          x["key"], x["cost"], "（比最省的方案多 S$%.1f）" % (x["cost"] - best) if x["cost"] > best else "", len(left) - 1))))
+        return "%s已把方案 %s（约 S$%g）放进“待你确认”。" % (why, x["key"], x["cost"])
     data["proposals"].append(dict(base, id=uuid.uuid4().hex[:8], run="", status="open", time=_now(), by="程序", kind="event_open", tried=list(tried),
                                   why="%s 的 %d 个方案你都没采纳，这件事还没记进班表（请假的人那天还排着班）。可以：重新看一遍方案；"
                                       "或者直接跟右边智能体说你想怎么安排（比如“让 E03 顶上”“只请上午”）；如果这件事取消了，点“这件事取消了”。" % (p.get("label", ""), len(plans))))
@@ -1341,8 +1353,10 @@ def _auto_reviews(ds):
 
 def state(store, week) -> dict:
     ds = A.dataset_for(store, week)
-    A._safe(lambda: _auto_gaps(store, week, ds), None)
-    A._safe(lambda: _auto_reviews(ds), None)
+    block = A._safe(lambda: A.inbox_block(store, week), [])
+    if not block:      # 预约表有问题时不自动出建议，等人改好表
+        A._safe(lambda: _auto_gaps(store, week, ds), None)
+        A._safe(lambda: _auto_reviews(ds), None)
     data = load(ds)
     run = data["runs"][-1] if data["runs"] else None
     # 顺序：先处理缺口 / 变动，再核对客服记下的处理，最后发布
@@ -1364,7 +1378,8 @@ def state(store, week) -> dict:
             "proposals": props, "decided": done, "question": data.get("question"), "chat": data["chat"][-10:],
             "llm": {"on": bool(cfg), "provider": (cfg or {}).get("provider", ""), "model": (cfg or {}).get("model", "")},
             "harness": A.harness_mode(),
-            "kpi": k, "inbox": inbox, "skills": skill_index(),
+            "kpi": k, "inbox": inbox, "block": block, "skills": skill_index(),
+            "durfill": ({"rows": [], "acked": None} if block else A._safe(lambda: A.durfill_info(ds), {"rows": [], "acked": None})),
             "deskDone": A._safe(lambda: A.desk_records(A.read_state(ds), ds), [])}
 
 

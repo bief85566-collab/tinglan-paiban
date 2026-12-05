@@ -40,15 +40,16 @@ BASE_STORES = ("S01", "S02", "S03")
 DATA = ROOT / "数据"
 IMPORT_LOG = DATA / "导入记录.csv"
 ARCHIVE = ROOT / "版本档案"
-INBOX = ROOT / "预约表收件箱"
+# 预约表收件箱：默认在程序文件夹里；设了 PAIBAN_INBOX 就读那个文件夹（12 月测试版用它把收件箱放到最外层）
+INBOX = Path(os.environ["PAIBAN_INBOX"]) if os.environ.get("PAIBAN_INBOX") else ROOT / "预约表收件箱"
 DEMO_INIT = ROOT / "演示初始数据"
 DEMO_BACKUP = ROOT / "演示重置备份"
 IMPORT_RE = re.compile(r"^S0[1-3]-\d{8}(-\d+)?$")
 SESSIONS: dict[str, dict] = {}
 LOGIN_CODE = os.environ.get("PAIBAN_LOGIN_CODE", "11")
-# 规则 I1 同店隔离：设 PAIBAN_STRICT_STORE=1 后，登录哪家店就只能看、只能改哪家店（侧栏不再能切店）。
+# 规则 I1 同店隔离：登录哪家店就只能看、只能改哪家店（侧栏不再能切店）。默认打开。
 # 演示时默认关着，方便一个人在三家店之间切换。
-STRICT_STORE = os.environ.get("PAIBAN_STRICT_STORE") == "1"
+STRICT_STORE = os.environ.get("PAIBAN_STRICT_STORE", "1") != "0"     # 12-05 起默认打开；要临时关掉（演示时切店）设 PAIBAN_STRICT_STORE=0
 
 
 def harness_mode() -> bool:
@@ -739,6 +740,67 @@ def _log_manager_op(store: str, week: str, kind: str, n: int, what: str = "") ->
         pass
 
 
+def _append_decision(ds: str, point: str, text: str) -> None:
+    """往这一周的 决策记录.csv 追加一行（格式和 paiban.py 的 log 一样）"""
+    p = ROOT / "结果" / ds / "决策记录.csv"
+    try:
+        st = read_state(ds)
+        ver = "V%d%s" % (st["ver"], "（已发布）" if st["published"] and not st["dirty"] else "（草稿）")
+    except Exception:
+        ver = ""
+    new = not p.exists()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["时间", "环节", "内容", "班表版本"])
+        w.writerow([dt.datetime.now().strftime("%Y-%m-%d %H:%M"), point, text, ver])
+
+
+def _durfill_path(ds: str):
+    return ROOT / "结果" / ds / "补时长核对.json"
+
+
+def durfill_info(ds: str) -> dict:
+    """表里没填时长、按项目口径补上的预约：列出来给店长核对。
+    第一次发现时往决策记录写“输入 / 系统处理”，店长点“我已核对”后再写“人确认”。表换了（补的单不同了）就要重新核对。"""
+    f = DATA / ds / "预约明细.csv"
+    if not f.exists():
+        return {"rows": [], "acked": None}
+    rows = [{"id": r["预约编号"], "proj": r.get("项目", ""), "dur": r.get("预计时长分钟", ""), "date": r.get("日期", ""), "t": r.get("开始时间", "")}
+            for r in _read_csv(f) if r.get("时长来源") == "按项目口径补"]
+    if not rows:
+        return {"rows": [], "acked": None}
+    ids = sorted(r["id"] for r in rows)
+    p = _durfill_path(ds)
+    try:
+        rec = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except Exception:
+        rec = {}
+    if rec.get("ids") != ids:      # 新发现（或表换了）：记“输入 / 系统处理”，等店长核对
+        what = "；".join("%s（%s %s %s）表里没填预计时长，按项目口径补 %s 分钟（另加准备时间）" % (r["id"], r["date"], r["t"], r["proj"], r["dur"]) for r in rows)
+        _append_decision(ds, "数据补全", "输入：%s。系统处理：按项目口径补时长。人确认：待店长核对" % what)
+        rec = {"ids": ids, "found": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "acked": None}
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"rows": rows, "acked": rec.get("acked")}
+
+
+def durfill_ack(body: dict, role: str) -> dict:
+    _require_manager(role)
+    ds = dataset_for(str(body.get("store") or ""), str(body.get("week") or ""))
+    info = durfill_info(ds)
+    if not info["rows"]:
+        return {"ok": True, "acked": None}
+    p = _durfill_path(ds)
+    rec = json.loads(p.read_text(encoding="utf-8"))
+    rec["acked"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    p.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    _append_decision(ds, "店长核对", "人确认：按项目口径补的时长已核对（%s）" % "、".join("%s %s %s 分钟" % (r["id"], r["proj"], r["dur"]) for r in info["rows"]))
+    _log_manager_op(str(body.get("store") or ""), str(body.get("week") or ""), "核对补时长", len(info["rows"]), "、".join(r["id"] for r in info["rows"]))
+    return {"ok": True, "acked": rec["acked"]}
+
+
 def _ack_path(store: str):
     return ROOT / "结果" / store / "店长核对.json"
 
@@ -764,7 +826,7 @@ def action_desk_ack(body: dict, role: str) -> dict:
     acks = _acks(store)
     hit = [r for r in recs if r["id"] in want and not r.get("acked")]
     for r in hit:
-        acks[r["id"]] = r.get("at", "")
+        acks[r["id"]] = r.get("ackKey") or r.get("at", "")      # 记下“核对的是哪一条记录”（时间 + 序号）
     if hit:
         _log_manager_op(store, "", "一键确认客服记录" if len(hit) > 1 else "确认客服记录", len(hit), "、".join(r["id"] for r in hit))
     _ack_path(store).parent.mkdir(parents=True, exist_ok=True)
@@ -788,16 +850,20 @@ def desk_records(st: dict, store: str = "") -> list:
     import paiban as P
     out, seen = [], set()
     acks = _acks(store or st.get("store", ""))
-    for e in reversed(st.get("noticeLog", [])):
+    log_ = st.get("noticeLog", [])
+    for idx in range(len(log_) - 1, -1, -1):
+        e = log_[idx]
         i = e.get("id")
         if i in seen or not e.get("replied"):
             continue
+        # 核对认的是“哪一条记录”：记录时间只到分钟，同一分钟里驳回后重新记的也是新的一条，要店长再确认（12-05 修）
+        key = "%s#%d" % (e.get("replied", ""), idx)
         seen.add(i)
         a = next((x for x in st["cur"]["a"] if x["id"] == i), None)
         if not a or not P.rejectable(st, i):
             continue
-        out.append({"id": i, "customer": a.get("c", ""), "proj": a.get("proj", ""), "text": e.get("replyText", ""), "at": e.get("replied", ""),
-                    "result": P.result_text(a), "res": a.get("res", ""), "acked": bool(acks.get(i)) and acks.get(i) == e.get("replied", "")})
+        out.append({"id": i, "customer": a.get("c", ""), "proj": a.get("proj", ""), "text": e.get("replyText", ""), "at": e.get("replied", ""), "ackKey": key,
+                    "result": P.result_text(a), "res": a.get("res", ""), "acked": bool(acks.get(i)) and acks.get(i) == key})
     return out
 
 
@@ -872,17 +938,20 @@ def _holiday(store: str, day: str) -> str:
 
 
 def demo_reset(role: str) -> dict:
-    """演示用的一键复原：三家门店回到刚拿到系统时的样子，收件箱里放好演示用的几周预约表。
-    现在的 数据 / 结果 / 版本档案 / 预约表收件箱 先整体移进 演示重置备份/<时间>/，不删除任何东西。"""
+    """一键复原：清空排班和记录，重新读收件箱里的预约表。
+    现在的 数据 / 结果 / 版本档案 先整体移进 演示重置备份/<时间>/，不删除任何东西。
+    预约表收件箱 原样不动（只复制一份进备份留底）：企业放在收件箱里的表就是系统要读的表，复原不会把它换掉。"""
     _require_manager(role)
     if not DEMO_INIT.is_dir():
         raise ValueError("找不到“演示初始数据”文件夹，没法复原")
     ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     bak = DEMO_BACKUP / ts
     bak.mkdir(parents=True, exist_ok=False)
-    for folder in (DATA, ROOT / "结果", ARCHIVE, INBOX):
+    for folder in (DATA, ROOT / "结果", ARCHIVE):
         if folder.exists():
             shutil.move(str(folder), str(bak / folder.name))
+    if INBOX.exists():      # 收件箱不动，只留一份底
+        shutil.copytree(INBOX, bak / "预约表收件箱")
     DATA.mkdir()
     for s in BASE_STORES:
         shutil.copytree(DEMO_INIT / s, DATA / s)
@@ -892,11 +961,8 @@ def demo_reset(role: str) -> dict:
             if src.exists():
                 shutil.copy2(src, DATA / name)
                 break
-    if (DEMO_INIT / "预约表收件箱").is_dir():
-        shutil.copytree(DEMO_INIT / "预约表收件箱", INBOX)
-    else:
-        for s in BASE_STORES:
-            (INBOX / s).mkdir(parents=True, exist_ok=True)
+    for s in BASE_STORES:
+        (INBOX / s).mkdir(parents=True, exist_ok=True)
     (ROOT / "结果").mkdir(exist_ok=True)
     _INBOX_CACHE.clear()
     return {"ok": True, "backup": "演示重置备份/" + ts, "output": ""}
@@ -946,13 +1012,17 @@ def action_nl(body: dict, role: str) -> dict:
         if line.startswith("【稳不稳】"):
             stab = line[len("【稳不稳】"):].strip()
             continue
-        m = re.match(r"方案\s+([A-Z]).*?成本\s+(\d+)", line)
+        m = re.match(r"方案\s+([A-Z]).*?成本\s+([\d.]+)", line)
         if m:
             content = line.split("内容：", 1)[1].strip() if "内容：" in line else line.strip()
             bad = re.search(r"违反硬规则：([^。]+)", line)
+            wt = re.search(r"权重\s+([\d.]+)", line)
+            money = re.search(r"估算约 S\$[\d.]+（[^）]*）", line)
             plans.append({
                 "key": m.group(1),
-                "cost": int(m.group(2)),
+                "cost": float(m.group(2)),
+                "weight": float(wt.group(1)) if wt else None,
+                "money": money.group(0) if money else "",
                 "content": content,
                 "consent": "需员工同意改班" in line,
                 "rec": "← 成本最低" in line,
@@ -1116,7 +1186,7 @@ def inbox_files(store: str) -> list[dict]:
             data = f.read_bytes()
             res = _importer().parse_file(data, f.name, _projects(store))
             info = {"file": f.name, "ok": res["ok"], "week": res["week_start"], "count": res["count"],
-                    "errors": res["errors"][:3], "sha": hashlib.sha256(data).hexdigest()[:16]}
+                    "errors": res["errors"][:3], "sha": hashlib.sha256(data).hexdigest()[:16], "mtime": stt.st_mtime}
             _INBOX_CACHE[key] = info
         item = dict(info)
         if item["week"]:
@@ -1124,6 +1194,44 @@ def inbox_files(store: str) -> list[dict]:
             item["imported"] = bool(src and src.get("sha") == item["sha"])
         out.append(item)
     return out
+
+
+def inbox_block(store: str, week: str) -> list[dict]:
+    """收件箱里这一周最新的那张表通不过检查 → 这一周锁住，返回那张表（文件名 + 问题）；没问题返回 []。
+    锁住时：不读表、不排班、不出建议，旧草稿只能看，不能采纳、不能发布；人改好表保存后，系统重新读、重新排。"""
+    files = [f for f in inbox_files(store) if f.get("week") == week]
+    if not files:
+        return []
+    latest = max(files, key=lambda f: f.get("mtime", 0))
+    return [] if latest["ok"] else [{"file": latest["file"], "errors": latest["errors"]}]
+
+
+def week_lock_message(store: str, week: str) -> str:
+    bad = inbox_block(store, week)
+    if not bad:
+        return ""
+    return "预约表 %s 有问题，这一周先暂停（不排班、不能采纳、不能发布）：%s 改好表保存后，系统会重新读、重新排。" % (
+        bad[0]["file"], "".join(bad[0]["errors"][:2]))
+
+
+# 会让这一周往下走的操作：表有问题时一律拦下
+_LOCKED_PATHS = {"/api/agent/run", "/api/agent/decide", "/api/agent/decide_all", "/api/schedule", "/api/resolve",
+                 "/api/apply", "/api/publish", "/api/reject", "/api/nl/apply"}
+
+
+def _check_week_lock(path: str, body: dict) -> None:
+    if path not in _LOCKED_PATHS:
+        return
+    st = str(body.get("store") or "")
+    base = st.split("-")[0]
+    if base not in BASE_STORES:
+        return
+    week = str(body.get("week") or "") or (_dataset_week(st) or "")
+    if not week:
+        return
+    msg = week_lock_message(base, week)
+    if msg:
+        raise ValueError(msg)
 
 
 def _source_info(ds: str) -> dict | None:
@@ -1723,6 +1831,10 @@ class Handler(BaseHTTPRequestHandler):
             store = (qs.get("store") or ["S01"])[0]
             try:
                 self._session()
+                _base, _wk = store.split("-")[0], _dataset_week(store)
+                _lk = week_lock_message(_base, _wk) if _base in BASE_STORES and _wk else ""
+                if _lk:      # 预约表有问题：这一周暂停，不展示旧的排班和缺口
+                    return self._json(200, {"ok": True, "data": None, "empty": _lk})
                 return self._json(200, {"ok": True, "data": overview(store)})
             except FileNotFoundError as e:
                 return self._json(200, {"ok": True, "data": None, "empty": str(e)})
@@ -1894,6 +2006,11 @@ class Handler(BaseHTTPRequestHandler):
             role = self._role()
             if not _store_allowed(self._session()[1], body.get("store")):
                 raise PermissionError("只能操作登录的门店 %s" % self._session()[1]["store"])
+            if path == "/api/agent/run":
+                _lk = week_lock_message(str(body.get("store") or ""), str(body.get("week") or "")) if str(body.get("store") or "") in BASE_STORES and body.get("week") else ""
+                if _lk:
+                    return self._json(200, {"ok": True, "started": False, "reason": _lk})
+            _check_week_lock(path, body)
             if path == "/api/import/preview":
                 _require_manager(role)
                 return self._json(200, import_preview(body))
@@ -1917,6 +2034,8 @@ class Handler(BaseHTTPRequestHandler):
                 if r.get("accepted"):
                     _log_manager_op(str(body.get("store")), str(body.get("week")), "一键采纳推荐", r["accepted"], "、".join(r.get("appointments") or []))
                 return self._json(200, r)
+            if path == "/api/durfill/ack":
+                return self._json(200, durfill_ack(body, role))
             if path == "/api/demo/reset":
                 return self._json(200, demo_reset(role))
             if path == "/api/schedule":
