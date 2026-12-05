@@ -320,7 +320,8 @@ def t_plan_change(ctx, type="", staff=None, date=None, part=None, appointment=No
         args += [str(room), str(date)]
     code, out = A._run(args)
     if code != 0:
-        ctx.step("tool", "算变动方案", out[-200:], ok=False)
+        shown = "这一周还没发布 V1，临时变动要发布后才能录入" if "发布 V1" in out else out[-200:]
+        ctx.step("tool", "算变动方案", shown, ok=False)
         return {"error": out[-400:]}
     r = parse_plans(out)
     label = next((l.split("：", 1)[1] for l in out.splitlines() if l.startswith("临时变动：")), t)
@@ -1005,11 +1006,19 @@ def run_fixed_message(ctx, text):
     if re.search(r"读|收件箱|预约表|导入|测试数据|重新排|再看一遍", text) and not re.search(r"请假|迟到|超时|新增|加约|不可用", text):
         return run_fixed_start(ctx)
     t_load_skill(ctx, "临时变动")
+    # 这一周还没排过：没有班表可改，直说，不要回“没理解”
+    if not (A.DATA / ctx.ds).exists():
+        return "这一周还没排班，没有班表可以改。先点右上角“开始排这一周”，排好后再告诉我变动。"
     code, out, err = A._run_json(["nl_assistant.py", "--store", ctx.ds, "--say", text, "--json", "--offline"])
     try:
         it = json.loads(out)
     except Exception:
         return "这句话我没理解，换个说法试试，比如“E01 周四全天请假”。"
+    # 员工不在本店：先说清楚，不去追问上午下午
+    if it.get("staff") and "不在" in (it.get("clarify") or ""):
+        ids = sorted(A._staff_roles(ctx.ds))
+        t_ask_manager(ctx, "本店没有员工 %s，请核对工号后重新说一遍%s。" % (it["staff"], ("（本店有：" + "、".join(ids) + "）") if ids else ""), [])
+        return ""
     ctx.step("tool", "理解这句话（本地规则）", json.dumps({k: v for k, v in it.items() if v and k in ("action", "staff", "date", "part", "appointment", "minutes", "room", "time", "project")}, ensure_ascii=False))
     if it.get("missing"):
         judge, quick = A._judge_missing(ctx.ds, it)
@@ -1018,7 +1027,10 @@ def run_fixed_message(ctx, text):
     r = t_plan_change(ctx, type=it.get("action"), staff=it.get("staff"), date=it.get("date"), part=it.get("part"),
                       appointment=it.get("appointment"), minutes=it.get("minutes"), room=it.get("room"), time=it.get("time"), project=it.get("project"))
     if r.get("error") or r.get("missing"):
-        return r.get("error") or "信息不全"
+        err = r.get("error") or "信息不全"
+        if "发布 V1" in err:
+            return "这一周的班表还没发布。临时变动要在发布之后录入：先把这一周的缺口处理完、点“发布”，再告诉我变动。"
+        return err
     rec = next((p for p in r["plans"] if p["rec"]), None)
     if not rec:
         t_ask_manager(ctx, "所有方案都会违反硬规则，需要你人工处理。" + r.get("verify", ""), [])

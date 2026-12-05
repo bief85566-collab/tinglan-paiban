@@ -173,6 +173,8 @@ def main(mutate=None, only=None):
         ctx.update(M=M, S=S)
         _, a0 = X.run_agent(M, 'S01', W)                    # 店长打开 11-09 这一周：智能体读表、排班、出建议
         ctx['kpi0'] = a0.get('kpi') or {}
+        ctx['a0'] = a0
+        guard('T27', 'AI 不可用（不接大模型）时，系统照样能读表、排班、出建议', lambda: t27(X, ctx))
         ctx['metrics_before'] = X.req('/api/metrics?store=S01', tok=M).get('data') or {}
         ctx['decide'] = X.req('/api/agent/decide_all', {'store': 'S01', 'week': W}, M)   # 一键采纳
         ctx['ov1'] = X.overview(M)
@@ -184,6 +186,7 @@ def main(mutate=None, only=None):
         guard('T21', '客服记下顾客回复，这单就按顾客选的时间排上', lambda: t21(X, ctx))
         guard('T22', '店长驳回 → 退回客服重新记 → 店长再核对', lambda: t22(X, ctx))
         guard('T17', '（续）全部处理完后发布 V1', lambda: t17_part2(X, ctx))
+        guard('T1', '主流程跑通（一次干净的完整链路，留痕齐全）', lambda: t1(X, ctx))
         guard('T18', '三个 CSV 都能下载，Excel 打开不乱码', lambda: t18(X, ctx))
         guard('T19', '下载的内容和页面上的一致', lambda: t19(X, ctx))
         guard('T9', '看板数字和班表对得上', lambda: t9(X, ctx))
@@ -194,13 +197,21 @@ def main(mutate=None, only=None):
         guard('T15', '导入页面：同一周导入新版本 → 替换并保留旧版', lambda: t15(X, ctx))
         guard('T23', '多门店：S02 排班不影响 S01', lambda: t23(X, ctx))
         guard('T24', '多门店：默认设置下，S01 登录不能操作 S02（同店隔离）', lambda: t24_default(X, ctx))
+        guard('T26', '缺信息时反问、不乱猜（不接大模型，按固定流程）', lambda: t26(X, ctx))
         guard('T25', '“恢复演示初始状态”不碰收件箱里的表', lambda: t25(X, ctx))
     finally:
         X.stop()
     if only:
         return
     if not QUIET:
-        print('起第二个临时系统（专门关掉同店隔离 PAIBAN_STRICT_STORE=0，做对照）……')
+        print('起第二个临时系统（专门测 T3：只清空 A0001 的时长）……')
+    Z = Sys()
+    try:
+        guard('T3', '数据缺失：只清空 A0001 的时长 → 照常排、黄色提示、店长核对后变绿、决策记录两行', lambda: t3(Z))
+    finally:
+        Z.stop()
+    if not QUIET:
+        print('起第三个临时系统（专门关掉同店隔离 PAIBAN_STRICT_STORE=0，做对照）……')
     Y = Sys(strict=False)
     try:
         guard('T24b', '多门店（对照）：关掉同店隔离后，就能跨店操作——说明拦住跨店的确实是这个开关', lambda: t24_strict(Y))
@@ -223,6 +234,9 @@ MUTANTS = [
     ('坏法 3：“恢复演示初始状态”改回会把收件箱换成演示样表的旧逻辑', 'T25',
      lambda prog: _edit(prog / 'web' / 'app.py', "    for s in BASE_STORES:\n        (INBOX / s).mkdir(parents=True, exist_ok=True)\n    (ROOT / \"结果\").mkdir(exist_ok=True)",
                         "    shutil.rmtree(INBOX, ignore_errors=True)\n    shutil.copytree(DEMO_INIT / \"预约表收件箱\", INBOX)\n    (ROOT / \"结果\").mkdir(exist_ok=True)")),
+    ('坏法 4：去掉“信息不全就先问店长”这一步（让它直接拿不全的信息去算）', 'T26',
+     lambda prog: _edit(prog / 'web' / 'agent.py', "    if it.get(\"missing\"):\n        judge, quick = A._judge_missing(ctx.ds, it)",
+                        "    if False:\n        judge, quick = A._judge_missing(ctx.ds, it)")),
 ]
 SELF = []
 
@@ -744,6 +758,135 @@ def t25(X, ctx):
            % ('成功' if r.get('ok') else r, r.get('backup'), len(inbox_before), len(inbox_after), '是' if inbox_before == inbox_after else '否',
               '是' if has_bak else '否', '是' if data_reset else '否'),
            ok, '用文件指纹证明收件箱没被换。', '')
+
+
+def t1(X, ctx):
+    M = ctx['M']
+    log = csv_rows((X.prog / '结果' / DS / '决策记录.csv').read_bytes())
+    stages = []
+    for r in log:
+        if not stages or stages[-1][0] != r.get('环节'):
+            stages.append([r.get('环节'), r.get('时间'), 1, r.get('内容', '')[:70]])
+        else:
+            stages[-1][2] += 1
+    need = ['导入', '排班', '缺口处理', '改约通知', '店长核对', '发布']
+    seen = [st[0] for st in stages]
+    order_ok = all(n in seen for n in need) and seen.index('导入') < seen.index('排班') < seen.index('缺口处理') < seen.index('发布')
+    pubs = sorted(p.name for p in (X.prog / '结果' / DS).glob('已发布_V1_*.csv'))
+    ops = X.prog / '结果' / DS / '店长操作.json'
+    ops_txt = ops.read_text(encoding='utf-8') if ops.exists() else ''
+    ov = ctx.get('ov3') or X.overview(M)
+    ok = order_ok and len(pubs) >= 2 and ov.get('published') and '一键' in ops_txt
+    record('T1', '主流程跑通（一次干净的完整链路，留痕齐全）',
+           '在一个全新的临时系统里（演示初始状态，没有任何旧数据，不混 12-01 的运行记录）：店长登录 → S01、11-09 这周 → 智能体读表排班 → 一键采纳 11 条缺口建议 → 客服登录、逐个“已联系”并记下顾客回复（其中一单被店长驳回后重记）→ 店长核对 → 发布。',
+           '发布成 V1；这一周自己的「决策记录.csv」里按顺序出现：导入 → 排班 → 缺口处理 → 改约通知 → 店长核对 → 发布；两份“已发布_V1”文件都在；店长操作记录里有“一键采纳”。',
+           '现在状态：%s（已发布：%s）\n决策记录按环节（环节｜第一条的时间｜条数｜第一条内容开头）：\n%s\n已发布文件：%s\n店长操作记录里有“一键采纳”：%s'
+           % (ov.get('status'), ov.get('published'), '\n'.join('  %s｜%s｜%d 条｜%s' % tuple(st) for st in stages), '、'.join(pubs), '是' if '一键' in ops_txt else '否'),
+           ok, '所有记录都来自这一次全新运行（临时文件夹从演示初始数据起），不再借用 12-01 的旧运行记录作对照；中间“没处理完不能发布”“驳回重记”分别由 T17、T22 验证。',
+           save('T1_决策记录_本次运行.csv', (X.prog / '结果' / DS / '决策记录.csv').read_bytes()))
+
+
+def t3(Z):
+    import openpyxl
+    f = Z.inbox / 'S01' / 'S01_11-09周预约表.xlsx'
+    wb = openpyxl.load_workbook(f)
+    ws = wb.active
+    head = [c.value for c in ws[1]]
+    ci, cd, cp = head.index('预约编号'), head.index('预计时长分钟'), head.index('项目')
+    row = next(r for r in ws.iter_rows(min_row=2) if r[ci].value == 'A0001')
+    old_dur, proj = row[cd].value, row[cp].value
+    row[cd].value = None
+    wb.save(f)                                   # 像店长在 WPS 里删掉那一格、保存
+    std = next(r['标准时长分钟'] for r in csv.DictReader(open(Z.prog / '数据' / 'S01' / '项目口径.csv', encoding='utf-8-sig')) if r['项目'] == proj)
+    M = Z.login('manager', 'S01')
+    a_before = Z.agent(M, 'S01', W)
+    inbox_before = [(x['file'], x.get('imported')) for x in (a_before.get('inbox') or []) if x.get('week') == W]
+    _, a = Z.run_agent(M, 'S01', W)              # 店长打开这一周 → 智能体自己读表、排班
+    k = a.get('kpi') or {}
+    dur = a.get('durfill') or {}
+    rows = dur.get('rows') or []
+    inbox_after = [(x['file'], x.get('imported')) for x in (a.get('inbox') or []) if x.get('week') == W]
+    det = {r['预约编号']: r for r in csv_rows((Z.prog / '数据' / DS / '预约明细.csv').read_bytes())}
+    a1 = det.get('A0001', {})
+    log1 = csv_rows((Z.prog / '结果' / DS / '决策记录.csv').read_bytes())
+    fill_rows = [r for r in log1 if r.get('环节') == '数据补全']
+    acked_before = dur.get('acked')
+    ack = Z.req('/api/durfill/ack', {'store': 'S01', 'week': W}, M)
+    a2 = Z.agent(M, 'S01', W)
+    log2 = csv_rows((Z.prog / '结果' / DS / '决策记录.csv').read_bytes())
+    ack_rows = [r for r in log2 if r.get('环节') == '店长核对' and '补的时长' in r.get('内容', '')]
+    ok = (bool(a.get('run')) and [r['id'] for r in rows] == ['A0001'] and str(a1.get('预计时长分钟')) == str(std)
+          and a1.get('时长来源') == '按项目口径补' and acked_before is None and len(fill_rows) == 1 and '待店长核对' in fill_rows[0]['内容']
+          and ack.get('ok') and (a2.get('durfill') or {}).get('acked') and len(ack_rows) == 1
+          and inbox_before and inbox_before[-1][1] is False and inbox_after and inbox_after[-1][1] is True)
+    record('T3', '数据缺失：只清空 A0001 的时长 → 照常排、黄色提示、店长核对后变绿、决策记录两行',
+           '在全新临时系统里，打开收件箱的原表 S01_11-09周预约表.xlsx，只把 A0001 的“预计时长分钟”删空（原来是 %s，项目“%s”），保存。店长登录、打开 11-09 这周，让智能体读表；看提示；店长点“我已核对”；再看决策记录。' % (old_dur, proj),
+           '能导入、照常排班（44 张）；智能体页出黄色提示“A0001 没填时长，按%s标准 %s 分钟补上”，此时还没核对；点“我已核对”后变绿并记下核对时间；决策记录里先有一行“数据补全（待店长核对）”，核对后再多一行“店长核对”；收件箱这张表读之前标“还没读”、读之后标“已读取”。' % (proj, std),
+           '读表前收件箱：%s\n智能体结论：%s\n预约 %s 张、已排上 %s、缺口 %s\n系统列出“按标准时长补的”单：%s；A0001 在排班数据里的时长 = %s 分钟，时长来源 = %s\n核对前状态：acked = %s（黄色）\n决策记录·数据补全：%s\n店长点“我已核对” → %s，核对时间 %s（变绿）\n决策记录·店长核对：%s\n读表后收件箱：%s'
+           % (inbox_before, (a.get('run') or {}).get('final', ''), k.get('total', k.get('appts', '?')), k.get('assigned', '?'), k.get('gaps', '?'),
+              '、'.join('%s（%s %s %s，补 %s 分钟）' % (r['id'], r['date'], r['t'], r['proj'], r['dur']) for r in rows) or '无',
+              a1.get('预计时长分钟'), a1.get('时长来源'), acked_before,
+              '｜'.join('%s %s' % (r['时间'], r['内容']) for r in fill_rows) or '（没有）', '成功' if ack.get('ok') else ack,
+              (a2.get('durfill') or {}).get('acked'), '｜'.join('%s %s' % (r['时间'], r['内容']) for r in ack_rows) or '（没有）', inbox_after),
+           ok, '核对前 acked 是空、决策记录只有“数据补全”一行；点了“我已核对”才出现核对时间和“店长核对”一行——说明不是静默写入。这次严格按清单原定的 A0001 测（之前手测用的是 A0010）。',
+           save('T3_决策记录.csv', (Z.prog / '结果' / DS / '决策记录.csv').read_bytes()))
+
+
+def t27(X, ctx):
+    M = ctx['M']
+    ses = X.req('/api/session', tok=M)
+    a0 = ctx['a0']
+    run = a0.get('run') or {}
+    steps = run.get('steps') or []
+    kinds = sorted({st.get('kind', '') for st in steps})
+    tools = [st.get('title', '') for st in steps if st.get('kind') == 'tool']
+    props = a0.get('proposals') or []
+    llm_on = (ses.get('llm') or {}).get('on')
+    final = run.get('final', '')
+    ok = (llm_on is False and '排好了' in final and len(props) == 11 and (X.prog / '数据' / DS).exists()
+          and any('读' in t or '预约表' in t for t in tools))
+    record('T27', 'AI 不可用（不接大模型）时，系统照样能读表、排班、出建议',
+           '启动时故意不给任何大模型 Key（DeepSeek、通义、火山都去掉），店长登录，打开 11-09 这周，让智能体开工。',
+           '登录信息里显示“没接大模型”；智能体按固定流程照样完成：读收件箱的预约表 → 排班 → 给 11 个缺口各出一条建议，交店长确认。',
+           '登录信息 llm = %s\n智能体的结论：%s\n这一轮用到的工具步骤：%s\n交给店长确认的建议：%d 条\n生成的排班数据文件夹 数据/%s 存在：%s'
+           % (json.dumps(ses.get('llm'), ensure_ascii=False), final, '；'.join(tools), len(props), DS, '是' if (X.prog / '数据' / DS).exists() else '否'),
+           ok, '这项和其余所有测试本来就都在“不接大模型”下跑——其余 20 多项能过，本身就说明没 AI 时整个系统可用；这一项专门把“没接”这件事和固定流程的产出摆出来。网页截图见 测试记录/截图/T27_*.png。',
+           save('T27_不接AI_智能体这一轮.json', {'session': ses, 'run': run, 'proposals': props}))
+
+
+def t26(X, ctx):
+    M = ctx['M']
+    cases = [('E01周四请假', '缺“全天/上午/下午”', lambda q: '全天' in q and '上午' in q and '下午' in q),
+             ('周四请假', '缺“是谁”', lambda q: '哪位员工' in q),
+             ('E01下周一请假', '日期不在这一周', lambda q: '哪一天' in q and '11-09' in q),
+             ('E09周四全天请假', '本店没有这个员工', lambda q: '没有员工 E09' in q)]
+    lines, oks = [], []
+    sch_before = (X.prog / '结果' / DS / '班表.csv').read_bytes() if (X.prog / '结果' / DS / '班表.csv').exists() else b''
+    for text, why, chk in cases:
+        _, a = X.run_agent(M, 'S01', W, trigger='message', text=text)
+        q = (a.get('question') or {}).get('text') or ''
+        props = a.get('proposals') or []
+        new_plan = any(p.get('action') == 'apply_plan' for p in props)
+        ok = bool(q) and chk(q) and not new_plan
+        oks.append(ok)
+        lines.append('店长说：“%s”（%s）\n  → 智能体反问：%s\n  → 选项按钮：%s\n  → 有没有自己拿主意出方案：%s　%s'
+                     % (text, why, q or '（没有反问）', '、'.join((a.get('question') or {}).get('options') or []) or '无',
+                        '有（不对）' if new_plan else '没有', '✅' if ok else '❌'))
+    sch_after = (X.prog / '结果' / DS / '班表.csv').read_bytes() if (X.prog / '结果' / DS / '班表.csv').exists() else b''
+    unchanged = sch_before == sch_after
+    # 这一周还没排就报变动
+    _, b = X.run_agent(M, 'S01', '2026-12-07', trigger='message', text='E01 周四全天请假')
+    fin = (b.get('run') or {}).get('final', '')
+    ok5 = '还没排班' in fin
+    lines.append('（另一周 12-07，收件箱里没表、还没排班）店长说：“E01 周四全天请假”\n  → 智能体回答：%s　%s' % (fin, '✅' if ok5 else '❌'))
+    lines.append('四次反问前后，班表文件一个字节没变：%s' % ('是' if unchanged else '否'))
+    ok = all(oks) and ok5 and unchanged
+    record('T26', '缺信息时反问、不乱猜（不接大模型，按固定流程）',
+           '不接大模型，店长在对话框里说四句信息不全或有错的话：只说“E01周四请假”（没说全天还是半天）、只说“周四请假”（没说是谁）、“E01下周一请假”（不在这一周）、“E09周四全天请假”（本店没有 E09）；再到一周还没排班的 12-07 报一个变动。',
+           '每一句都先反问店长、给出可点的选项，不自己猜一个值去算方案，班表一个字都不改；没排班的那周直说“还没排班”，不回“没理解”。',
+           '\n'.join(lines), ok,
+           '反例：自检里故意去掉“信息不全就先问”这一步，这项就会变成不通过（见报告末尾自检表）。接了 DeepSeek 时的同类反问截图见 测试记录/截图/T26_*.png。',
+           '')
 
 
 # ------------------------------------------------------------------ 报告

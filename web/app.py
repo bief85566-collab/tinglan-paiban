@@ -374,6 +374,22 @@ def _append_log(store: str, part: str, text: str):
         w.writerow([dt.datetime.now().strftime("%Y-%m-%d %H:%M"), part, text, ver])
 
 
+def _log_import_before_schedule(store: str):
+    """排班（schedule --reset）先写了“排班”一行，导入那行只能事后补；把刚补的“导入”挪到这一轮“排班”前面，决策记录按发生顺序读：先导入、再排班。"""
+    path = ROOT / "结果" / store / "决策记录.csv"
+    try:
+        rows = list(csv.reader(open(path, encoding="utf-8-sig")))
+        if len(rows) < 3 or rows[-1][1] != "导入":
+            return
+        imp = rows.pop()
+        idx = max(i for i, r in enumerate(rows) if len(r) > 1 and r[1] == "排班")
+        rows.insert(idx, imp)
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            csv.writer(f).writerows(rows)
+    except Exception:
+        pass
+
+
 def action_notice_sent(body: dict, role: str) -> dict:
     _require_frontdesk(role)
     store, appt = str(body.get("store", "")), str(body.get("id", ""))
@@ -1462,6 +1478,7 @@ def import_week(store: str, res: dict, filename: str, raw: bytes, source: str = 
     if ops.exists():
         ops.unlink()
     _append_log(ds, "导入", "导入新一周预约表：%s，共 %d 张（文件 %s，%s）" % (_week_range(week), res["count"], filename, source))
+    _log_import_before_schedule(ds)
     (target / "来源.json").write_text(json.dumps({"file": filename, "sha": hashlib.sha256(raw).hexdigest()[:16], "source": source,
                                                 "time": dt.datetime.now().strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False), encoding="utf-8")
     first = not IMPORT_LOG.exists()
