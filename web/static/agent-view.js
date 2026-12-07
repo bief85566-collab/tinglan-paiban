@@ -199,7 +199,7 @@ function drawAgent() {
 }
 
 function propHead(p) {
-  if (p.kind === 'resolve') return p.choice === 'back' ? `<b>${esc(p.appointment)}</b> ${esc(p.desc)}` : `<b>${esc(p.appointment)}</b> 排不上 · ${esc(p.desc)}`;
+  if (p.kind === 'resolve') return p.choice === 'back' ? `<b>${esc(p.appointment)}</b> ${esc(p.desc)}` : (parseDesc(p.desc) ? `<b>${esc(p.appointment)}</b> 排不上` : `<b>${esc(p.appointment)}</b> 排不上 · ${esc(p.desc)}`);
   if (p.kind === 'apply') return `<b>临时变动</b> · ${esc(p.label)}`;
   if (p.kind === 'reject') return `<b>驳回 ${esc(p.appointment)}</b> · 客服记下的：${esc(p.result || '')}`;
   if (p.kind === 'urgent') return `<b>加急插单</b> · 顾客 ${esc(p.customer || '')} · ${esc(p.proj)}`;
@@ -208,6 +208,93 @@ function propHead(p) {
   if (p.kind === 'review') return `<b>${esc(p.appointment)}</b> 客服记下的处理 · ${esc(p.result || '')}`;
   if (p.kind === 'reimport') return `<b>收件箱里的表变了</b> · ${esc(p.file)}`;
   return '';
+}
+
+// ---- 待确认卡片：把程序写的一长句拆成结构化的几块（只改显示，不改数据） ----
+function splitTop(str, chars) {
+  // 在括号外找第一个分隔符，返回 [前, 后]；括号里的“，；：”不算
+  let d = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (c === '（' || c === '(') d++;
+    else if (c === '）' || c === ')') d = Math.max(0, d - 1);
+    else if (d === 0 && chars.includes(c)) return [str.slice(0, i), str.slice(i + 1)];
+  }
+  return [str, ''];
+}
+function splitAllTop(str, ch) {
+  const out = []; let rest = str;
+  while (rest) { const [a, b] = splitTop(rest, ch); if (a.trim()) out.push(a.trim()); if (!b && a === rest) break; rest = b; }
+  return out;
+}
+function parseOpt(text) {
+  const raw = String(text || '');
+  const [act0, cost = ''] = raw.split('｜');
+  let act = act0.trim(), slots = [];
+  const m = act.match(/（((?:\d+\.\s*[^；（）]+；?)+)）/);
+  if (m) { slots = m[1].split('；').map((x) => x.replace(/^\d+\.\s*/, '').trim()).filter(Boolean); act = act.replace(m[0], ''); }
+  let head, rest;
+  const [h1, r1] = splitTop(act, '：');
+  if (r1) { head = h1; rest = r1; } else { const [h2, r2] = splitTop(act, '，；'); head = h2; rest = r2; }
+  const notes = splitAllTop(rest, '；').map((x) => x.replace(/^[，,]/, ''));
+  const c = cost.match(/估算约\s*S\$([\d.]+)(?:（基础\s*S\$([\d.]+)\s*\+\s*风险\s*S\$([\d.]+)(?:；(.+))?）)?/);
+  return { raw, head: head.trim().replace('下周周', '下周'), notes, slots, total: c ? c[1] : '', base: c ? c[2] : '', risk: c ? c[3] : '', costNote: c && c[4] ? c[4] : '' };
+}
+function parseDesc(desc) {
+  const m = String(desc || '').match(/^(周.)\s+(\S+)\s+(.+?)\s+顾客\s+(\S+)(?:\s+登记\s+(.+))?$/);
+  if (!m) return null;
+  let date = '';
+  try {
+    const i = '一二三四五六日'.indexOf(m[1].slice(1));
+    if (i >= 0 && S.week) { const d = new Date(S.week + 'T00:00:00'); d.setDate(d.getDate() + i); date = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  } catch (e) { /* 算不出日期就只写星期 */ }
+  return { wd: m[1], date, time: m[2], proj: m[3], cust: m[4], reg: (m[5] || '').replace(/^\d{4}-/, '') };
+}
+function factsHtml(f) {
+  if (!f) return '';
+  return `<div class="cf-facts">
+    <div class="cf-fact"><span>时间</span><b>${esc(f.wd)}${f.date ? ' ' + esc(f.date) : ''}</b><em>${esc(f.time)}</em></div>
+    <div class="cf-fact"><span>项目</span><b>${esc(f.proj)}</b></div>
+    <div class="cf-fact"><span>顾客</span><b>${esc(f.cust)}</b></div>
+    ${f.reg ? `<div class="cf-fact"><span>登记时间</span><b>${esc(f.reg)}</b></div>` : ''}
+  </div>`;
+}
+function optBody(o) {
+  const x = parseOpt(o.text);
+  const notes = x.notes.slice();
+  const lead = x.slots.length && notes.length ? notes.shift() : '';
+  return `${lead ? `<div class="cf-lead">${esc(lead)}</div>` : ''}
+    ${x.slots.length ? `<ol class="cf-slots">${x.slots.map((t, i) => `<li><span class="n">${i + 1}</span>${esc(t)}${i === 0 ? '<small>先为这个留位</small>' : ''}</li>`).join('')}</ol>` : ''}
+    ${notes.length ? `<ul class="cf-notes">${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+    ${x.total ? `<div class="cf-cost"><div class="cf-cost-total"><span>估算成本</span><b>S$${esc(x.total)}</b></div>${x.base ? `<div class="cf-cost-parts"><span>人工 S$${esc(x.base)}</span><i>+</i><span>爽约、流失风险 S$${esc(x.risk)}</span></div>` : ''}${x.costNote ? `<div class="cf-cost-note">${esc(x.costNote)}</div>` : ''}</div>` : ''}`;
+}
+function optTitle(o) {
+  if (o.key === 'skip') return '这单不接（顾客要取消）';
+  return parseOpt(o.text).head || String(o.text || '').slice(0, 40);
+}
+function optTags(o, recKey) {
+  return `${o.rec || o.key === recKey ? '<span class="tag">程序推荐</span>' : ''}${o.declined ? '<span class="tag warn">顾客拒绝过</span>' : ''}${o.bad ? '<span class="tag warn">违反硬规则</span>' : ''}`;
+}
+function resolveHtml(p) {
+  const opts = (p.options || []).length ? p.options : [{ key: p.choice, text: p.text, rec: p.rec }];
+  const cur = p.choice || (opts[0] && opts[0].key);
+  const why0 = p.why ? splitTop(String(p.why), '；')[0] : '';
+  const reason = p.reason || (/推荐|比较/.test(why0) ? '' : why0);
+  const list = opts.map((o) => {
+    const x = parseOpt(o.text);
+    const sel = o.key === cur;
+    return `<label class="cf-opt${sel ? ' sel' : ''}" data-key="${esc(o.key)}">
+      ${opts.length > 1 ? `<input type="radio" name="cfOpt" value="${esc(o.key)}" ${sel ? 'checked' : ''}>` : ''}
+      <div class="cf-opt-main">
+        <div class="cf-opt-h"><span class="cf-opt-t">${esc(optTitle(o))}</span>${optTags(o)}${x.total ? `<span class="cf-opt-cost">约 S$${esc(x.total)}</span>` : ''}</div>
+        <div class="cf-opt-body">${o.key === 'skip' ? `<ul class="cf-notes"><li>客服已联系顾客、顾客要取消时才选这个</li></ul>${x.total ? optBody({ text: '｜' + o.text.split('｜')[1] }) : ''}` : optBody(o)}</div>
+      </div></label>`;
+  }).join('');
+  return `${factsHtml(parseDesc(p.desc))}
+    ${reason ? `<div class="cf-sec"><div class="cf-sec-l">为什么排不上</div><div class="cf-reason">${esc(reason)}</div></div>` : ''}
+    <div class="cf-sec"><div class="cf-sec-l">怎么处理${opts.length > 1 ? `<small>共 ${opts.length} 种做法，点一下可以换</small>` : ''}</div>
+      <div class="cf-opts">${list}</div>
+      <input type="hidden" id="cfAlt" value="${esc(cur)}"></div>`;
 }
 
 function drawTodo(A) {
@@ -276,16 +363,16 @@ async function renderConfirmView() {
       <button class="btn ghost" id="cfBatch">${p.kind === 'resolve' ? `一键采纳全部推荐（${batch.length} 件缺口）` : `一键同意全部客服记录（${batch.length} 件）`}</button>
       <div id="cfBatchList" hidden>
         <div class="batch-note">${p.kind === 'resolve' ? '下面每一件都按程序推荐的做法采纳；想换做法的，先点“先不”，在上面逐件处理。' : '下面每一件客服记下的处理都同意；有不同意的，先点“先不”，在上面逐件驳回。'}</div>
-        <ul>${batch.map((x) => `<li><b>${esc(x.appointment)}</b> ${esc(String(p.kind === 'resolve' ? (x.choice === 'skip' ? '这单不接，顾客取消' : x.text || '') : x.result || '').slice(0, 70))}</li>`).join('')}</ul>
+        <ul class="batch-list">${batch.map((x) => { if (p.kind !== 'resolve') return `<li><b>${esc(x.appointment)}</b><span>${esc(String(x.result || '').slice(0, 70))}</span></li>`; const o = parseOpt(x.text), f = parseDesc(x.desc); return `<li><b>${esc(x.appointment)}</b><span>${f ? esc(f.wd + ' ' + f.time + ' ' + f.proj) + ' · ' : ''}${esc(x.choice === 'skip' ? '这单不接，顾客取消' : o.head)}${o.slots.length ? `（${o.slots.length} 个时段给顾客选）` : ''}</span>${o.total ? `<em>约 S$${esc(o.total)}</em>` : ''}</li>`; }).join('')}</ul>
         <div class="confirm-actions"><button class="btn ghost sm" id="cfBatchCancel">先不</button><button class="btn primary" id="cfBatchGo">确认：一次${p.kind === 'resolve' ? '采纳' : '同意'}这 ${batch.length} 件</button></div>
       </div></div>` : '';
   const isPub = p.kind === 'publish';
   const opts = (p.options || []);
-  const alt = opts.length > 1 && !isPub && p.kind !== 'event_open'
+  const alt = opts.length > 1 && !isPub && p.kind !== 'event_open' && p.kind !== 'resolve'
     ? `<label class="confirm-alt">换一个：<select id="cfAlt">${opts.map((o) => `<option value="${esc(o.key)}" ${o.key === (p.choice || p.plan) ? 'selected' : ''}>${esc(o.key === 'skip' ? '这单不接（顾客要取消）' : String(o.text || '').slice(0, 40))}${o.declined ? '（顾客拒绝过）' : o.rec ? '（推荐）' : ''}${o.bad ? '（违反硬规则）' : ''}</option>`).join('')}</select></label>`
     : '';
   const main = p.kind === 'resolve'
-    ? `<div class="confirm-main">${p.choice === 'skip' ? '这单不接，顾客取消。' : esc(p.text || '')}${p.rec ? ' <span class="tag">程序推荐</span>' : ''}</div>${p.why ? `<div class="confirm-why">${esc(p.why)}</div>` : ''}`
+    ? resolveHtml(p)
     : p.kind === 'apply'
       ? `<div class="confirm-main">方案 ${esc(p.plan)} · ${p.money ? esc(p.money) : '约 S$' + p.cost}${p.weight != null ? ` · 权重 ${p.weight}` : ''}<div class="confirm-sub">${esc(p.content || '')}</div>${(p.items || []).length ? `<ul class="confirm-sub" style="margin:6px 0 0 18px;padding:0">${p.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>${p.tried && p.tried.length ? `<div class="confirm-why">${esc(p.why || '')}</div>` : ''}${p.consent ? '<div class="plan-note">要改员工班次，请先征得员工同意</div>' : ''}${p.verify ? `<div class="verify"><b>✓ 已检验</b>${esc(p.verify)}</div>` : ''}${p.stab ? `<div class="verify stab"><b>稳不稳</b>${esc(p.stab)}</div>` : ''}`
       : p.kind === 'publish'
@@ -293,8 +380,10 @@ async function renderConfirmView() {
            <label class="check"><input type="checkbox" id="cfC1"> 下周上班的人和实际一致（请假、调休都已录进系统）</label>
            <label class="check"><input type="checkbox" id="cfC2"> 系统算不到的事店长已看过：员工本人的意愿、需要特别照顾的老顾客、还不能单独接待的新员工已安排老员工带着</label>`
         : p.kind === 'review'
-          ? `<div class="confirm-main">顾客 ${esc(p.customer || '')} · ${esc(p.proj || '')}：<b>${esc(p.result || '')}</b><div class="confirm-sub">客服记下的：${esc(p.said || '')}${p.at ? ' · ' + esc(String(p.at).slice(5)) : ''}</div></div>
-             <div class="confirm-why">${esc(p.why || '')}</div>
+          ? `<div class="confirm-main">顾客 ${esc(p.customer || '')} · ${esc(p.proj || '')}：<b>${esc(p.result || '')}</b></div>
+             <details class="cf-more"><summary>展开看客服记下的原话和说明${p.at ? ' · ' + esc(String(p.at).slice(5)) : ''}</summary>
+               <div class="confirm-sub">客服记下的：${esc(p.said || '')}</div>
+               ${p.why ? `<div class="confirm-why">${esc(p.why)}</div>` : ''}</details>
              <label class="check" style="display:block">不同意的话，写一句驳回的理由（驳回后这单回到没处理完、不能发布；退回给客服重新联系顾客，这个时间不再给；客服记下后会再回到这里）
                <textarea id="cfReason" rows="2" style="width:100%;margin-top:6px" placeholder="比如：那个时间要留给老顾客；那天 E01 要去培训"></textarea></label>`
           : p.kind === 'event_open'
@@ -313,6 +402,10 @@ async function renderConfirmView() {
     ${batchHtml}
     <div class="hint">处理完这一件，会自动带出下一件；点“回班表”可以随时回去。</div>
   </div>`;
+  document.querySelectorAll('input[name="cfOpt"]').forEach((r) => r.addEventListener('change', () => {
+    document.querySelectorAll('.cf-opt').forEach((el) => el.classList.toggle('sel', el.dataset.key === r.value));
+    const h = $('#cfAlt'); if (h) h.value = r.value;
+  }));
   if (batch) {
     const list = $('#cfBatchList'), btn = $('#cfBatch');
     btn.addEventListener('click', () => { list.hidden = false; btn.hidden = true; });
@@ -344,7 +437,8 @@ async function decideConfirm(p, decision) {
   if (p.kind === 'review' && decision === 'reject' && !reason) { toast('请写一句驳回的理由', true); const t = $('#cfReason'); if (t) t.focus(); return; }
   const { data } = await post('/api/agent/decide', { store: S.base, week: S.week, id: p.id, decision, choice, checks, reason });
   if (!data.ok && data.error) return toast(data.error, true);
-  toast(p.kind === 'review' ? (decision === 'reject' ? '已驳回，退回给客服重新联系顾客；客服记下后会再回到这里' : '已同意') : decision === 'reject' ? (data.message || '已记下：不采纳').slice(0, 60) : (data.message || '已采纳').slice(0, 60));
+  const picked = p.kind === 'resolve' && decision !== 'reject' ? ((p.options || []).find((o) => o.key === choice) || { key: choice, text: p.text }) : null;
+  toast(picked ? `已采纳：${p.appointment} ${optTitle(picked)}` : p.kind === 'review' ? (decision === 'reject' ? '已驳回，退回给客服重新联系顾客；客服记下后会再回到这里' : '已同意') : decision === 'reject' ? (data.message || '已记下：不采纳').slice(0, 60) : (data.message || '已采纳').slice(0, 60));
   await renderConfirmView();
 }
 

@@ -585,7 +585,7 @@ function replyButtons(n) {
   if (n.kind === 'back') return `${contact}${step}<button class="btn ghost sm" data-reply="${id}" data-answer="no"${off}>顾客不来了</button><button class="btn ${n.sent ? 'primary' : 'soft'} sm" data-reply="${id}" data-answer="1"${off}>顾客还来</button>`;
   if (n.kind === 'next') return `${contact}${step}<button class="btn ghost sm" data-reply="${id}" data-answer="pref"${off}>顾客说了方便的时间</button><button class="btn ghost sm" data-reply="${id}" data-answer="no"${off}>顾客不要这个时间</button><button class="btn ${n.sent ? 'primary' : 'soft'} sm" data-reply="${id}" data-answer="1"${off}>顾客同意</button>`;
   return `${contact}${step}<button class="btn ghost sm" data-reply="${id}" data-answer="pref"${off}>顾客说了方便的时间</button><button class="btn ghost sm" data-reply="${id}" data-answer="no"${off}>都不方便</button>${n.noWait ? '<span class="step-hint" title="原来约的那天是公众假期、门店闭店，等不到原来的时间">（原来那天闭店，不能候补）</span>' : `<button class="btn ghost sm" data-reply="${id}" data-answer="wait"${off} title="候补：给的几个时间都不行，但顾客愿意等原来约的那个时间；那个时间一有人取消空出来，就先排回给他">都不方便，愿意等原来的时间（候补）</button>`}` +
-    o.map((x, i) => `<button class="btn ${i === 0 && n.sent ? 'primary' : 'soft'} sm" data-reply="${id}" data-answer="${i + 1}"${off}>${o.length > 1 ? `顾客选 ${i + 1}` : '顾客同意'}</button>`).join('');
+    o.map((x, i) => `<button class="btn soft sm" data-reply="${id}" data-answer="${i + 1}"${off}>${o.length > 1 ? `顾客选 ${i + 1}` : '顾客同意'}</button>`).join('');
 }
 function noticeState(n) {
   const who = isMgr() ? '客服' : '';

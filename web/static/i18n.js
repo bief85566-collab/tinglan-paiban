@@ -12,6 +12,13 @@
   };
 
   const EN = {
+    /* 待确认卡片（结构化，12-06） */
+    '登记时间': 'Booked at', '为什么排不上': 'Why it could not be placed', '怎么处理': 'How to handle it',
+    '估算成本': 'Estimated cost', '先为这个留位': 'Held first', '顾客拒绝过': 'Customer declined before',
+    '这单不接（顾客要取消）': 'Do not take it (customer cancels)', '客服已联系顾客、顾客要取消时才选这个': 'Only after customer service has called and the customer cancels',
+    '交给客服问顾客改约': 'Ask customer service to reschedule with the customer', '时间不变': 'Keep the time',
+    '交给客服问顾客哪些时间方便': 'Ask the customer which times suit them',
+    '顾客选哪个，客服记下就排进草稿': 'Customer service records the pick and it goes into the draft',
     /* 登录页 */
     '门店排班与调度': 'Scheduling & Dispatch',
     '让排班回到': 'Bring scheduling back',
@@ -493,6 +500,14 @@
   };
 
   const PATTERNS = [
+    [/^展开看客服记下的原话和说明(.*)$/, 'Show what customer service recorded$1'],
+    [/^共 (\d+) 种做法，点一下可以换$/, '$1 options · click to switch'],
+    [/^给顾客 (\d+) 个时段任选$/, 'Offer the customer $1 slots to choose from'],
+    [/^人工 S\$([\d.]+)$/, 'Staff time S$$$1'],
+    [/^爽约、流失风险 S\$([\d.]+)$/, 'No-show / churn risk S$$$1'],
+    [/^约 S\$([\d.]+)$/, '≈ S$$$1'],
+    [/^按第 1 个时段算$/, 'Based on slot 1'],
+    [/^（(\d+) 个时段给顾客选）$/, '($1 slots offered)'],
     [/^(\d\d-\d\d) 至 (\d\d-\d\d) 班表$/, 'Roster $1 – $2'],
     [/^(\d\d-\d\d) 至 (\d\d-\d\d) 预约$/, 'Bookings $1 – $2'],
     [/^，(\d\d-\d\d) 至 (\d\d-\d\d) 的排班已生效。临时有变动，可以直接跟右侧 AI 助手说。$/, '; the $1 – $2 roster is in effect. Tell the AI assistant on the right about any change.'],

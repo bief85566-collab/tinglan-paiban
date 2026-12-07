@@ -395,7 +395,7 @@ def t_propose(ctx, items=None):
                     p["status"] = "stale"   # 同一单换了新的建议：旧的作废（页面上不再显示）
             opts = [dict(o, declined=_declined_opt(ctx.data, gid, o["text"])) for o in g["options"]]
             added.append({"kind": "resolve", "appointment": gid, "choice": ch, "text": opt["text"], "desc": g["desc"],
-                          "rec": g["rec"] == ch, "options": opts, "why": why, "none": g["none"]})
+                          "rec": g["rec"] == ch, "options": opts, "why": why, "reason": g.get("reason", ""), "none": g["none"]})
         elif act == "apply_plan":
             key = (it.get("plan") or "").upper()
             pl = next((p for p in ev.get("plans", []) if p["key"] == key), None)
@@ -1619,7 +1619,12 @@ def _fact_check(answer, evidence):
                 dropped += 1
                 continue
             keep.append(sen)
-        out.append("".join(keep))
+        joined = "".join(keep)
+        if not joined.strip() and line.strip():
+            m = re.match(r"^\s*(\d+[.、）)]|[-·•])\s*", line)
+            if m:                    # 列表里的一项整句被删：留个占位，编号不会断（不然只剩“2.”看不懂）
+                joined = "%s（这一项里有系统查不到的编号或时间，已去掉）" % m.group(1)
+        out.append(joined)
     t = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
     return t, dropped
 
@@ -1724,6 +1729,7 @@ def desk_prompt(ctx, pend):
         "【做事方法】做一件事之前先读对应的技能说明书，按里面的步骤做。顾客的偏好和想要的时间由客服告诉你；你负责听懂，把它翻译成具体日期和时间（按日历算），拿不准就问客服，不要猜。\n"
         "【护栏，必须遵守】①你只能整理、查询、提醒；任何记录都要客服点“确认”才写入。②编号、日期、时间、员工、工位、规则，都要来自这一轮工具查到的结果或客服的原话，查不到就说“系统里没有”，不许编；没有依据的句子程序会删掉。"
         "③不要说“已记录、已处理、已排好、下一位联系谁”，这些由程序显示。④客服没说是哪一位，问清楚编号。⑤你不能联系顾客、不能发消息、不能改班表。"
+        "⑦客服回“是的、对、好、确认、可以、嗯”这类短话，是在回答你上一轮问的问题：照你上一轮问的去做（比如上一轮问“要不要把顾客说的时间记到 A0035”，就调用工具整理成待确认），不要再反问一遍；只有上一轮你问了两件以上的事、分不清是哪件时才再问。⑧回答先说结论，一两句话；要客服选的，列成 1. 2. ,每项一行。\n"
         "⑥“问顾客哪些时间方便”的单：列出的时间是原来约的、已经排不上的时间，门店没有给顾客任何时段、也没有占位；不要说成“等顾客确认这个时间”，要说“请问顾客哪些时间方便”。\n"
         "【可用技能】\n%s\n"
         "【日历】今天：%s；营业时间：%s\n%s\n"
@@ -1831,6 +1837,15 @@ def _program_says(staged, problems, pend, drop, checks=None, text=""):
     return "\n".join(head), tail
 
 
+ECHO_RE = r"^\s*【(这次没有记下|系统里现在的状态|有 \d+ 句话|规则原文)|^\s*下面 \d+ 件待你核对|^\s*·\s*[AU]\d{2,4}（顾客"
+
+
+def _strip_echo(t):
+    """大模型照抄了程序写的状态行（看历史学来的）：去掉，程序自己会写"""
+    out = [l for l in (t or "").splitlines() if not re.search(ECHO_RE, l)]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 def _strip_claims(t):
     """去掉大模型自己说的“已记录 / 已排好 / 下一位……”这类话：这些只能由程序说"""
     out = [l for l in (t or "").splitlines() if not re.search(CLAIM_RE, l)]
@@ -1880,7 +1895,7 @@ def desk_chat(ds: str, text: str, history=None) -> dict:
     pend = _pend(ds)
     log = desk_log(ds)
     if history is None or not history:
-        history = [{"role": m["role"], "text": m["text"]} for m in log["messages"][-8:]]
+        history = [{"role": m["role"], "text": m.get("llm") or m["text"]} for m in log["messages"][-12:]]
     # 当前在谈的顾客：客服说到一位（A0001 或顾客编号）就锁定；后面没说编号的话，默认就是这一位；客服点“确认”记下回复后才解除
     said_text = text
     focus, named, nextq = _focus_of(log, pend, text)
@@ -1896,11 +1911,12 @@ def desk_chat(ds: str, text: str, history=None) -> dict:
         try:
             sysmsg = desk_prompt(ctx, pend)
             msgs = [{"role": "system", "content": sysmsg}]
-            for h in (history or [])[-8:]:
+            for h in (history or [])[-12:]:
                 if h.get("role") in ("user", "assistant") and h.get("text"):
-                    msgs.append({"role": h["role"], "content": str(h["text"])[:400]})
+                    msgs.append({"role": h["role"], "content": str(h["text"])[:1500]})
             msgs.append({"role": "user", "content": text})
-            evidence = [text, sysmsg] + [str(h.get("text", "")) for h in (history or []) if h.get("role") == "user"]
+            evidence = [text, sysmsg] + [str(h.get("text", "")) for h in (history or []) if h.get("role") == "user"] \
+                + [str(m.get("text", "")) for m in log["messages"][-30:]]
             for _ in range(MAX_STEPS):
                 m = llm_chat(cfg, msgs, _desk_specs())
                 calls = m.get("tool_calls") or []
@@ -1960,7 +1976,8 @@ def desk_chat(ds: str, text: str, history=None) -> dict:
     if source.startswith("大模型") or drop:
         # 护栏：大模型的话只留“解释、回答”，记没记、排到哪、下一位是谁，由程序写
         head, tail = _program_says(staged, data.get("_problems") or [], pend, drop, data.get("_checks"), text)
-        body, cut = (_fact_check(_strip_claims(answer), evidence) if source.startswith("大模型") else ("", 0))
+        llm_raw = _strip_echo(_strip_claims(answer)) if source.startswith("大模型") else ""
+        body, cut = (_fact_check(llm_raw, evidence) if source.startswith("大模型") else ("", 0))
         if cut:
             body += "\n【有 %d 句话里的编号、时间或规则编号在系统里查不到依据，已去掉。】" % cut
         rt = _rule_text(body)
@@ -1984,7 +2001,7 @@ def desk_chat(ds: str, text: str, history=None) -> dict:
     else:
         log.pop("focus", None)
     um = {"id": uuid.uuid4().hex[:8], "role": "user", "text": said_text, "t": now}
-    am = {"id": uuid.uuid4().hex[:8], "role": "assistant", "text": answer, "t": now, "source": source, "note": note,
+    am = {"id": uuid.uuid4().hex[:8], "role": "assistant", "text": answer, "llm": locals().get("llm_raw") or "", "t": now, "source": source, "note": note,
           "steps": [st["title"] for st in run["steps"]], "staged": staged, "status": "open" if staged else ""}
     log["messages"] += [um, am]
     bl = log.setdefault("blocked", {})

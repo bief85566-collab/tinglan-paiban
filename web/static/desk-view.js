@@ -77,12 +77,7 @@ function drawDesk() {
 
   $('#dkTodo').innerHTML = `<div class="card-head"><div><h3>要联系的顾客</h3><div class="sub">① 先联系顾客（发通知或打电话）→ ② 再记顾客怎么说。也可以直接在左边告诉助手</div></div>
       <span class="status ${L.length ? 'warn' : ''}">${toContact.length} 位待联系 · ${toReply.length} 位等回复</span></div>
-    <div class="card-body list">${L.length ? L.map((n) => `<article class="notice-card dk-card">
-      <div class="notice-top"><h4>${esc(n.id)} · 顾客 ${esc(n.c)} ${noticeKind(n)}${n.src ? ` <small style="color:var(--muted)">（来自 ${esc(n.src.slice(4, 8))}-${esc(n.src.slice(8))} 那周）</small>` : ''}</h4>${noticeState(n)}</div>
-      <div class="route">${noticeRoute(n)}</div>
-      ${carryNote(n)}
-      <details class="dk-note"><summary>通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details>
-      <div class="notice-actions"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">复制通知</button>${replyButtons(n)}</div></article>`).join('')
+    <div class="card-body list">${L.length ? L.map(deskCard).join('')
       : '<div class="empty"><b>现在没有要联系的顾客</b>店长把缺口交给客服问顾客后，会自动出现在这里。</div>'}</div>`;
   const log = [...(d.noticeLog || [])].reverse().slice(0, 6);
   const cin = d.carriedIn || [];
@@ -101,6 +96,45 @@ function drawDesk() {
     const n = deskList().find((x) => x.id === el.dataset.dcopy && (x.src || '') === el.dataset.src);
     copyText(noticeText(n)).then(() => toast('通知已复制，发给顾客或打完电话后点“已联系顾客”')).catch(() => toast('复制失败', true));
   }));
+}
+
+/* 客服的一张卡：分成 ① 联系顾客、② 顾客怎么说 两步；时段一行一个，“顾客选这个”就放在那一行 */
+function deskCard(n) {
+  const o = noticeOpts(n), sent = !!n.sent;
+  const idAttr = `data-reply="${esc(n.id)}"${n.src ? ` data-src="${esc(n.src)}"` : ''}`;
+  const btn = (answer, label, cls, title) => `<button class="btn ${cls} sm" ${idAttr} data-answer="${answer}"${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
+  const pick = !['ask', 'inform', 'back', 'next'].includes(n.kind);
+  const slotsLabel = n.kind === 'ask' ? '' : pick ? (o.length > 1 ? `给顾客选的时段（${o.length} 个）` : '建议改到') : n.kind === 'back' ? '候补的时间空出来了' : n.kind === 'inform' ? '已经排好的时间' : '建议改到';
+  const slots = n.kind === 'ask' ? '<div class="dk-askline">这周排不开，问顾客哪些时间方便</div>'
+    : `<ol class="cf-slots dk-slots${sent ? '' : ' compact'}">${o.map((x, i) => `<li><span class="n">${i + 1}</span><span class="t">${n.kind === 'next' && !n.pref ? '下周 ' : ''}${esc(slot(x))}</span>${sent && pick ? btn(i + 1, o.length > 1 ? '顾客选这个' : '顾客同意', 'soft') : ''}</li>`).join('')}</ol>`;
+  // ② 顾客怎么说：主要答案 + 其他情况
+  let main = '', other = [];
+  if (n.kind === 'ask') { main = btn('pref', '顾客说了方便的时间', 'primary'); other = [btn('no', '顾客不约了', 'ghost')]; }
+  else if (n.kind === 'inform') { main = btn(1, '顾客说可以', 'primary'); other = [btn('pref', '顾客说了别的方便时间', 'ghost'), btn('no', '顾客说这个时间不行', 'ghost')]; }
+  else if (n.kind === 'back') { main = btn(1, '顾客还来', 'primary'); other = [btn('no', '顾客不来了', 'ghost')]; }
+  else if (n.kind === 'next') { main = btn(1, '顾客同意', 'primary'); other = [btn('pref', '顾客说了别的方便时间', 'ghost'), btn('no', '顾客不要这个时间', 'ghost')]; }
+  else {
+    other = [btn('pref', '顾客说了别的方便时间', 'ghost'), btn('no', '都不方便', 'ghost')];
+    if (!n.noWait) other.push(btn('wait', '愿意等原来的时间（候补）', 'ghost', '给的几个时间都不行，但顾客愿意等原来约的那个时间；一有人取消空出来，就先排回给他'));
+  }
+  const step1 = sent
+    ? `<div class="dk-step done"><span class="dk-step-n">✓</span><div class="dk-step-b"><div class="dk-step-t">已联系顾客 <small>${esc(String(n.sent).slice(11))}</small></div>
+        <div class="dk-step-a"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">再复制一次通知</button><details class="dk-note"><summary>看通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details></div></div></div>`
+    : `<div class="dk-step now"><span class="dk-step-n">1</span><div class="dk-step-b"><div class="dk-step-t">联系顾客：复制通知发给顾客，或者打电话</div>
+        <div class="dk-step-a"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">复制通知</button><details class="dk-note"><summary>看通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details>
+        <button class="btn primary sm dk-sent" data-sent="${esc(n.id)}${n.src ? `" data-src="${esc(n.src)}` : ''}">联系上了</button></div></div></div>`;
+  const step2 = sent
+    ? `<div class="dk-step now"><span class="dk-step-n">2</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说？${pick && o.length > 1 ? '<small>在上面的时段旁点“顾客选这个”</small>' : ''}</div>
+        ${main ? `<div class="dk-step-a">${main}</div>` : ''}
+        <div class="dk-other"><span>其他情况：</span>${other.join('')}</div></div></div>`
+    : '<div class="dk-step later"><span class="dk-step-n">2</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说 <small>联系上顾客之后再记</small></div></div></div>';
+  return `<article class="notice-card dk-card">
+    <div class="dk-card-h"><div class="dk-card-id"><b>${esc(n.id)}</b><span>顾客 ${esc(n.c)}</span>${noticeKind(n)}${n.src ? `<small>来自 ${esc(n.src.slice(4, 8))}-${esc(n.src.slice(8))} 那周</small>` : ''}</div>${noticeState(n)}</div>
+    <div class="dk-orig">${n.from ? `<span>原来约的</span><b>${esc(slot(n.from))}</b>` : ''}<span class="dk-proj">${esc(n.proj || '')}</span>${n.noWait ? '<span class="dk-warn">那天是公众假期、门店闭店，不能候补原时间</span>' : ''}</div>
+    ${rejNote(n)}${carryNote(n)}
+    ${slotsLabel ? `<div class="dk-lab">${slotsLabel}</div>` : ''}${slots}
+    <div class="dk-steps">${step1}${step2}</div>
+  </article>`;
 }
 
 /* 客服智能体的目标和进度（程序算的）：处理到哪了、卡在哪、待办、下一位 */
