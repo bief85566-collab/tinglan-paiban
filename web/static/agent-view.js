@@ -125,6 +125,8 @@ function notStarted(A) {
   }
   if (!isMgr()) return `这一周还没排。只有店长能开始排班；客服账号请在“顾客服务”里处理顾客回复。`;
   if (f.length) return `这一周还没排。收件箱里有 ${f[f.length - 1].file}；点右上角“开始排这一周”，或在下面直接说“帮我排这一周”。`;
+  const bad = (A.inbox || []).filter((x) => !x.ok);
+  if (bad.length) return `这一周还没排：收件箱里的 ${bad[bad.length - 1].file} 有问题，先按上面的提示改好表，保存后系统会自动重新读。`;
   return `这一周还没排，收件箱里也没有 ${A.label} 的预约表。先在顶部“导入预约表”上传。`;
 }
 
