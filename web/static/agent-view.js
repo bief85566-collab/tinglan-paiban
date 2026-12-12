@@ -17,7 +17,7 @@ function agentUrl() { return `/api/agent?store=${encodeURIComponent(S.base)}&wee
 function setupAgentCompose() {
   const c = $('#agCompose'); if (!c) return;
   c.innerHTML = isMgr()
-    ? `<textarea id="agText" rows="1" placeholder="有变动直接告诉我，比如：E01 周四请假"></textarea><button class="btn primary" id="agSend" type="button">发送</button>`
+    ? `<textarea id="agText" rows="1" placeholder="有变动直接告诉我，如：E01 周四请假…"></textarea><button class="btn primary" id="agSend" type="button">发送</button>`
     : `<div class="hint">客服账号只能查看智能体的进度；问顾客、记顾客回复请到“顾客服务”，那里有客服助手。</div>`;
   const ta = $('#agText');
   if (ta) {
@@ -264,7 +264,7 @@ function optBody(o) {
   const notes = x.notes.slice();
   const lead = x.slots.length && notes.length ? notes.shift() : '';
   return `${lead ? `<div class="cf-lead">${esc(lead)}</div>` : ''}
-    ${x.slots.length ? `<ol class="cf-slots">${x.slots.map((t, i) => `<li><span class="n">${i + 1}</span>${esc(t)}${i === 0 ? '<small>先为这个留位</small>' : ''}</li>`).join('')}</ol>` : ''}
+    ${x.slots.length ? `<ul class="cf-notes cf-slotlist">${x.slots.map((t, i) => `<li>时段 ${i + 1}：${esc(t)}${i === 0 && x.slots.length > 1 ? '<span class="cf-hold">顾客选好之前，先替他占着这个时间</span>' : ''}</li>`).join('')}</ul>` : ''}
     ${notes.length ? `<ul class="cf-notes">${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
     ${x.total ? `<div class="cf-cost"><div class="cf-cost-total"><span>估算成本</span><b>S$${esc(x.total)}</b></div>${x.base ? `<div class="cf-cost-parts"><span>人工 S$${esc(x.base)}</span><i>+</i><span>爽约、流失风险 S$${esc(x.risk)}</span></div>` : ''}${x.costNote ? `<div class="cf-cost-note">${esc(x.costNote)}</div>` : ''}</div>` : ''}`;
 }
@@ -294,6 +294,7 @@ function resolveHtml(p) {
     ${reason ? `<div class="cf-sec"><div class="cf-sec-l">为什么排不上</div><div class="cf-reason">${esc(reason)}</div></div>` : ''}
     <div class="cf-sec"><div class="cf-sec-l">怎么处理${opts.length > 1 ? `<small>共 ${opts.length} 种做法，点一下可以换</small>` : ''}</div>
       <div class="cf-opts">${list}</div>
+      <div class="cf-detail"><div class="cf-detail-h">这个做法的细节</div>${opts.map((o) => { const x = parseOpt(o.text); return `<div data-body="${esc(o.key)}" class="${o.key === cur ? 'on' : ''}">${o.key === 'skip' ? `<ul class="cf-notes"><li>客服已联系顾客、顾客要取消时才选这个</li></ul>${x.total ? optBody({ text: '｜' + o.text.split('｜')[1] }) : ''}` : optBody(o)}</div>`; }).join('')}</div>
       <input type="hidden" id="cfAlt" value="${esc(cur)}"></div>`;
 }
 
@@ -404,6 +405,7 @@ async function renderConfirmView() {
   </div>`;
   document.querySelectorAll('input[name="cfOpt"]').forEach((r) => r.addEventListener('change', () => {
     document.querySelectorAll('.cf-opt').forEach((el) => el.classList.toggle('sel', el.dataset.key === r.value));
+    document.querySelectorAll('.cf-detail [data-body]').forEach((el) => el.classList.toggle('on', el.dataset.body === r.value));
     const h = $('#cfAlt'); if (h) h.value = r.value;
   }));
   if (batch) {
@@ -506,8 +508,8 @@ function drawDone(A) {
   const done = [...(A.decided || [])].reverse();
   const tag = { done: '已采纳', rejected: '没采纳', stale: '已被新建议替换', failed: '没成功' };
   $('#agDone').innerHTML = done.length ? `
-    <div class="card-head"><div><h3>最近处理</h3></div></div>
-    <div class="card-body"><ul class="ag-done">${done.map((p) => `<li><span class="st ${esc(p.status)}">${tag[p.status] || esc(p.status)}</span>${propHead(p).replace(/<[^>]+>/g, '')}${p.result ? `<div class="muted">${esc(p.result.slice(0, 70))}</div>` : ''}</li>`).join('')}</ul></div>` : '';
+    <details class="fold"><summary>最近处理 <small>${done.length} 条 · 点开看</small></summary>
+    <div class="card-body"><ul class="ag-done">${done.map((p) => { const h = propHead(p).replace(/<[^>]+>/g, ''); const r = p.result ? String(p.result) : ''; return `<li><span class="st ${esc(p.status)}">${tag[p.status] || esc(p.status)}</span>${r && !h.includes(r.slice(0, 20)) ? `<details><summary>${h}</summary><div class="muted">${esc(r.slice(0, 120))}</div></details>` : h}</li>`; }).join('')}</ul></div></details>` : '';
   $('#agDone').hidden = !done.length;
 }
 

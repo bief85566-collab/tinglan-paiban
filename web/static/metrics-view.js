@@ -100,8 +100,45 @@ async function renderMetrics() {
     ${mxTabs(changed)}
     <div class="mx-page">${mxTabBody(w, D, prices, cost, scNow, changed)}</div>
   </div>`;
+  mxFoldNotes(root);
   mxBind();
   mxTips();
+}
+
+/* 12-12：一个图下面最多留两行字，多出来的说明收进“点开看” */
+const MX_NOTE_OPEN = new Set();
+function mxFoldNotes(root) {
+  const isNote = (el) => el.tagName === 'DIV' && el.matches('.mx-s,.mx-ck-line') && !el.matches('.mx-fsel *');
+  const lines = (el) => Math.max(1, Math.ceil((el.textContent || '').trim().length / 70));
+  const parents = new Set();
+  root.querySelectorAll('div.mx-s,div.mx-ck-line').forEach((el) => {
+    if (el.closest('.mx-sec-h,.mx-stat,.mx-cmp-card,.mx-pcard,.mx-kpi,.mx-ev,details.mx-more,.mx-orow,.mx-crow')) return;
+    if (el.parentElement) parents.add(el.parentElement);
+  });
+  parents.forEach((par) => {
+    const kids = [...par.children];
+    let i = 0;
+    while (i < kids.length) {
+      if (!isNote(kids[i]) && !kids[i].matches('.mx-fsel')) { i++; continue; }
+      let j = i; const run = [];
+      while (j < kids.length && (isNote(kids[j]) || kids[j].matches('.mx-fsel'))) { run.push(kids[j]); j++; }
+      let budget = 2; const hide = [];
+      run.forEach((el) => {
+        if (el.matches('.mx-fsel')) { budget -= 1; return; }           // 点图出来的结果一直显示
+        const n = lines(el);
+        if (budget >= n && !el.matches('.mx-ck-line')) budget -= n; else hide.push(el);
+      });
+      if (hide.length) {
+        const key = (hide[0].textContent || '').slice(0, 24);
+        const d = document.createElement('details');
+        d.className = 'mx-more'; if (MX_NOTE_OPEN.has(key)) d.open = true;
+        d.innerHTML = `<summary>${hide.some((e) => e.matches('.mx-ck-line')) ? '核对与说明' : '说明'} · 点开看</summary>`;
+        run[run.length - 1].after(d); hide.forEach((e) => d.appendChild(e));
+        d.addEventListener('toggle', () => { if (d.open) MX_NOTE_OPEN.add(key); else MX_NOTE_OPEN.delete(key); });
+      }
+      i = j;
+    }
+  });
 }
 
 function mxKindTag(key, kind) {
@@ -341,13 +378,12 @@ function mxPriceCard(key, p, n) {
     return ts.length ? `<div class="mx-layer"><div class="mx-layer-h"><span><i style="background:${MX_COLOR[layer]}"></i>${label}</span><span>${money(sum)}</span></div>${ts.map((t) => `<div class="mx-term"><span>${esc(t.label)}</span><span>${money(t.value)}</span></div>`).join('')}</div>` : '';
   };
   return `<div class="mx-pcard ${open ? 'open' : ''} ${pending ? 'pending' : ''}" data-card="${key}" role="button" tabindex="0" aria-expanded="${open}">
-    <div class="mx-pcard-h"><span>${MX_EVENT_SHORT[key]}</span><span class="mx-chev">${open ? '−' : '+'}</span></div>
+    <div class="mx-pcard-h"><span>${MX_EVENT_SHORT[key]}${pending ? '<sup class="mx-sup mx-hit" data-tip="已计入：店长协调成本；额外出勤工资待确认，暂未计入">注</sup>' : ''}</span><span class="mx-chev">${open ? '−' : '+'}</span></div>
     <div class="mx-pcard-v">${mxMoney2(p.total)}<small> / 次</small></div>
     <div class="mx-stack sm"><i style="width:${(p.base / tot) * 100}%;background:${MX_COLOR.base}"></i><i style="width:${(p.risk / tot) * 100}%;background:${MX_COLOR.risk}"></i></div>
-    <div class="mx-pcard-s">基础 ${money(p.base)} · 风险 ${money(p.risk)}</div>
-    ${pending ? '<div class="mx-flag"><b>已计入：</b>店长协调成本<br><b>额外出勤工资待确认，暂未计入</b></div>' : ''}
+    <div class="mx-pcard-s">基础 ${money(p.base)}<br>风险 ${money(p.risk)}</div>
     <div class="mx-pcard-n">这周 ${n} 次 → ${mxMoney2(n * p.total)}</div>
-    ${open ? `<div class="mx-pcard-d">${part('base', '基础成本', p.base)}${part('risk', '风险估算', p.risk)}</div>` : ''}
+    ${open ? `<div class="mx-pcard-d">${part('base', '基础成本', p.base)}${part('risk', '风险估算', p.risk)}${pending ? '<div class="mx-term"><span>注：额外出勤工资待确认，暂未计入</span></div>' : ''}</div>` : ''}
   </div>`;
 }
 /* 龙卷风图：中线是当前金额，左边是参数降 50% 后的金额，右边是升 50% 后的金额 */
@@ -420,13 +456,13 @@ const mxR = (a, b, d = 1) => (b ? mxPct(a / b, d) : '—');
 const mxIds = (ids) => (ids || []).map((i) => `<code>${esc(i)}</code>`).join('');
 /* 公式卡：卡片上是名字、结果、公式和核对结果；点卡片，代入的数字、核对过程、对应的预约显示在这排卡片下面（一次只开一张） */
 function mxF(o) {
+  if (o.sub && !o._subMoved) { o.note = o.note ? `${o.sub}。${o.note}` : o.sub; o._subMoved = true; }   // 灰色小字不放卡片上，点开算式再看
   MX.reg[o.key] = o;
   const on = MX.fSel === o.key;
   const ck = o.check ? `<span class="mx-ck ${o.check.ok ? 'ok' : 'bad'}">${o.check.ok ? '✓ 核对通过' : '✗ 核对不一致'}</span>` : '';
   return `<button class="card mx-f ${on ? 'sel' : ''}" data-f="${o.key}" aria-expanded="${on}">
       <span class="mx-f-name">${o.name}</span>
       <span class="mx-f-val">${o.value}</span>
-      ${o.sub ? `<span class="mx-f-sub">${o.sub}</span>` : ''}
       <span class="mx-f-formula">${o.formula}</span>
       <span class="mx-f-foot">${ck}<span class="mx-f-more">${on ? '收起算式 ▴' : '看算式 ▾'}</span></span>
     </button>`;
@@ -458,7 +494,7 @@ function mxOverviewTab(w, prices, cost, scNow) {
       check: { ok: b.total - b.booked === b.open, text: `AI 优化前 ${b.total} − ${b.booked} = ${b.total - b.booked}，与未解决 ${b.open} 张一致` },
       ids: [['AI 优化前没排上', Object.keys(b.gapIds || {})], ['现在还没处理完', f['还没处理完']]] })}
     ${mxF({ key: 'o-rate', name: '预约安排情况（AI 优化后）',
-      value: `<span class="mx-r3"><span><b>${mxR(c.atOrig, c.total)}</b><small>原预约时间满足率</small></span><span><b>${mxR(c.booked, c.total)}</b><small>本周排期率</small></span><span><b>${mxR(c.arranged, c.total)}</b><small>含顺延最终安排率</small></span></span>`,
+      value: `<span class="mx-r3"><span><b>${mxR(c.atOrig, c.total)}</b><small>原时间满足</small></span><span><b>${mxR(c.booked, c.total)}</b><small>本周排期</small></span><span><b>${mxR(c.arranged, c.total)}</b><small>含顺延</small></span></span>`,
       sub: `分母都是本周预约 ${c.total} 张，三个口径一个比一个宽`,
       formula: '原时间排上 ÷ 预约 ｜ 本周已排期 ÷ 预约 ｜（本周已排期 + 顺延）÷ 预约',
       rows: [['原预约时间满足率', `${c.atOrig} ÷ ${c.total}`, mxR(c.atOrig, c.total)], ['本周排期率', `${c.booked} ÷ ${c.total}`, mxR(c.booked, c.total)],

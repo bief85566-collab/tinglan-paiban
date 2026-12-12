@@ -778,6 +778,47 @@ def status_block(ds, text, limit=4):
     return ("【系统里现在的状态（程序写的，以这里为准）】\n" + "\n".join(lines)) if lines else ""
 
 
+def _llm_why(e):
+    """大模型出问题时，给店长一句人话（别把 timed out / JSONDecodeError 直接甩到页面上）"""
+    import socket
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "等大模型回话超时"
+    if isinstance(e, json.JSONDecodeError):
+        return "大模型返回的不是 JSON（多半是网关返回了网页）"
+    if isinstance(e, (IndexError, KeyError, TypeError, AttributeError)):
+        return "大模型返回的内容不完整（没有可用的回答）"
+    if isinstance(e, urllib.error.URLError):
+        return "连不上大模型服务"
+    t = str(e).strip() or e.__class__.__name__
+    return t[:80]
+
+
+PUB_CLAIM_RE = re.compile(r"(已发布|发布成功|已经发布|已采纳|已经采纳|全部采纳)")
+
+
+def claim_guard(ds, final):
+    """大模型嘴上说“已发布 / 已采纳”，但系统里并没有：在回答下面补一句系统核对，以页面为准。
+    12-12 加：把“AI 说做完了”和“系统真的做完了”分开，避免店长被一句话骗过去。"""
+    if not final or not PUB_CLAIM_RE.search(final):
+        return final
+    try:
+        _engine()
+        st = A.read_state(ds)
+    except Exception:
+        st = None                      # 这一周连排班数据都没有：那更谈不上发布
+    if st is None:
+        return final.rstrip() + "\n\n【系统核对（程序写的，以这里为准）】这一周还没有排班数据，" \
+                                "上面说的“已发布 / 已采纳”还没有发生。"
+    pub = bool(st.get("published")) and not st.get("dirty")
+    opens = [p for p in (st.get("proposals") or []) if p.get("status") == "open"]
+    if pub and not opens:
+        return final
+    now = "这一周还没发布" if not pub else "这一周发布后又改过，当前是草稿"
+    if opens:
+        now += "；还有 %d 件在等你确认" % len(opens)
+    return final.rstrip() + "\n\n【系统核对（程序写的，以这里为准）】%s，上面说的“已发布 / 已采纳”还没有发生。" % now
+
+
 def run_llm(ctx, cfg, user_text):
     msgs = [{"role": "system", "content": system_prompt(ctx)}, {"role": "user", "content": user_text}]
     for _ in range(MAX_STEPS):
@@ -1104,8 +1145,11 @@ def _run_thread(store, week, ds, rid, trigger, text):
                 sb = status_block(ds, (text or "") + " " + (final or ""))
                 if final and sb:
                     final = final.rstrip() + "\n\n" + sb
-            except RuntimeError as e:
-                ctx.step("say", "大模型这次没用上", "%s，改按固定流程继续。" % e, ok=False)
+                final = claim_guard(ds, final)
+            except Exception as e:
+                # 12-12：以前只接 RuntimeError，接口超时 / 返回网页 / choices 为空会直接落到最外层
+                # “出错了”，这一周什么都没排。现在不论大模型怎么坏，都退回固定流程，照样能干活。
+                ctx.step("say", "大模型这次没用上", "%s，改按固定流程继续。" % _llm_why(e), ok=False)
                 run["mode"] = "固定流程（大模型失败）"
                 final = run_fixed_message(ctx, text) if trigger == "message" else run_fixed_start(ctx)
         else:

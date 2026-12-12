@@ -398,7 +398,11 @@ def _read_csv_rows(text: str):
     try:
         return [list(r) for r in csv.reader(io.StringIO(text), delimiter=delim)]
     except csv.Error as ex:
-        raise _Bad("CSV 读取失败：%s" % ex)
+        # 12-12：以前把 Python 的英文报错直接甩给店长（new-line character seen in unquoted field…），
+        # 看不明白。现在说人话，并告诉怎么改。
+        raise _Bad("这个文件读不出来（第 %s 行附近的内容不是正常表格）。"
+                   "如果是从别的软件导出的，请用 Excel / WPS 打开后另存为「CSV UTF-8」或 .xlsx 再导入。（原始提示：%s）"
+                   % (getattr(ex, 'line_num', '?') or '?', ex))
 
 
 # ------------------------------------------------------------------ XLSX

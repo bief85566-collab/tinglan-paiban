@@ -13,7 +13,7 @@ async function renderDesk() {
         <section class="card" id="dkWeek"></section>
       </section>
       <aside class="agent-side dk-rail"><section class="card"><div id="dkHead"></div><div id="dkFlow" class="ag-flow dk-flow"></div>
-        <div id="dkFocus"></div><div class="ag-compose"><textarea id="dkText" rows="1" placeholder="说顾客怎么回复，比如：A0044 联系上了，选第 2 个"></textarea><button class="btn primary" id="dkSend" type="button">发送</button></div></section></aside>
+        <div id="dkFocus"></div><div class="ag-compose"><textarea id="dkText" rows="1" placeholder="如：A0044 选第 2 个…"></textarea><button class="btn primary" id="dkSend" type="button">发送</button></div></section></aside>
     </div>`;
     const ta = $('#dkText');
     ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); deskSend(); } });
@@ -67,7 +67,7 @@ function drawDesk() {
     $$('#dkFocus [data-unfocus]').forEach((b) => b.addEventListener('click', async () => { await post('/api/desk/focus', { store: S.store, id: '' }); await deskRefresh(); }));
   }
   const ta0 = $('#dkText');
-  if (ta0) ta0.placeholder = F ? `接着说 ${F.id} 的情况，比如：顾客选第 2 个` : '说顾客怎么回复，比如：A0044 联系上了，选第 2 个';
+  if (ta0) ta0.placeholder = F ? `接着说 ${F.id}，如：顾客选第 2 个…` : '如：A0044 选第 2 个…';
   const greet = deskGreeting(toContact, toReply);
   $('#dkFlow').innerHTML = `<div class="dk-msg assistant"><div class="dk-who">助手</div><div class="dk-text">${greet}</div></div>` +
     (D.messages || []).map(deskMsg).join('');
@@ -75,7 +75,7 @@ function drawDesk() {
   $$('#dkFlow [data-apply]').forEach((b) => b.addEventListener('click', () => deskApply(b.dataset.apply, b.dataset.decision)));
   $$('#dkFlow [data-say]').forEach((b) => b.addEventListener('click', () => { $('#dkText').value = b.dataset.say; $('#dkText').focus(); }));
 
-  $('#dkTodo').innerHTML = `<div class="card-head"><div><h3>要联系的顾客</h3><div class="sub">① 先联系顾客（发通知或打电话）→ ② 再记顾客怎么说。也可以直接在左边告诉助手</div></div>
+  $('#dkTodo').innerHTML = `<div class="card-head"><div><h3>要联系的顾客</h3><div class="sub">先联系顾客（发通知或打电话），再记顾客怎么说。也可以直接告诉右边的助手</div></div>
       <span class="status ${L.length ? 'warn' : ''}">${toContact.length} 位待联系 · ${toReply.length} 位等回复</span></div>
     <div class="card-body list">${L.length ? L.map(deskCard).join('')
       : '<div class="empty"><b>现在没有要联系的顾客</b>店长把缺口交给客服问顾客后，会自动出现在这里。</div>'}</div>`;
@@ -118,21 +118,21 @@ function deskCard(n) {
     if (!n.noWait) other.push(btn('wait', '愿意等原来的时间（候补）', 'ghost', '给的几个时间都不行，但顾客愿意等原来约的那个时间；一有人取消空出来，就先排回给他'));
   }
   const step1 = sent
-    ? `<div class="dk-step done"><span class="dk-step-n">✓</span><div class="dk-step-b"><div class="dk-step-t">已联系顾客 <small>${esc(String(n.sent).slice(11))}</small></div>
+    ? `<div class="dk-step done"><span class="dk-step-n">✓ 第一步</span><div class="dk-step-b"><div class="dk-step-t">已联系顾客 <small>${esc(String(n.sent).slice(11))}</small></div>
         <div class="dk-step-a"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">再复制一次通知</button><details class="dk-note"><summary>看通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details></div></div></div>`
-    : `<div class="dk-step now"><span class="dk-step-n">1</span><div class="dk-step-b"><div class="dk-step-t">联系顾客：复制通知发给顾客，或者打电话</div>
+    : `<div class="dk-step now"><span class="dk-step-n">第一步</span><div class="dk-step-b"><div class="dk-step-t">联系顾客：复制通知发给顾客，或者打电话</div>
         <div class="dk-step-a"><button class="btn ghost sm" data-dcopy="${esc(n.id)}" data-src="${esc(n.src || '')}">复制通知</button><details class="dk-note"><summary>看通知文字</summary><div class="note-text">${esc(noticeText(n))}</div></details>
         <button class="btn primary sm dk-sent" data-sent="${esc(n.id)}${n.src ? `" data-src="${esc(n.src)}` : ''}">联系上了</button></div></div></div>`;
   const step2 = sent
-    ? `<div class="dk-step now"><span class="dk-step-n">2</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说？${pick && o.length > 1 ? '<small>在上面的时段旁点“顾客选这个”</small>' : ''}</div>
+    ? `<div class="dk-step now"><span class="dk-step-n">第二步</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说？${pick && o.length > 1 ? '<small>在上面的时段旁点“顾客选这个”</small>' : ''}</div>
         ${main ? `<div class="dk-step-a">${main}</div>` : ''}
         <div class="dk-other"><span>其他情况：</span>${other.join('')}</div></div></div>`
-    : '<div class="dk-step later"><span class="dk-step-n">2</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说 <small>联系上顾客之后再记</small></div></div></div>';
+    : '<div class="dk-step later"><span class="dk-step-n">第二步</span><div class="dk-step-b"><div class="dk-step-t">顾客怎么说 <small>联系上顾客之后再记</small></div></div></div>';
   return `<article class="notice-card dk-card">
     <div class="dk-card-h"><div class="dk-card-id"><b>${esc(n.id)}</b><span>顾客 ${esc(n.c)}</span>${noticeKind(n)}${n.src ? `<small>来自 ${esc(n.src.slice(4, 8))}-${esc(n.src.slice(8))} 那周</small>` : ''}</div>${noticeState(n)}</div>
-    <div class="dk-orig">${n.from ? `<span>原来约的</span><b>${esc(slot(n.from))}</b>` : ''}<span class="dk-proj">${esc(n.proj || '')}</span>${n.noWait ? '<span class="dk-warn">那天是公众假期、门店闭店，不能候补原时间</span>' : ''}</div>
+    <div class="dk-orig">${n.from ? `<span>原来约的</span><b>${esc(slot(n.from))}</b>` : ''}<span class="dk-proj">${esc(n.proj || '')}</span>${n.noWait ? '<span class="dk-warn" title="那天是公众假期、门店闭店，不能候补原时间">假期闭店 · 不能候补</span>' : ''}</div>
     ${rejNote(n)}${carryNote(n)}
-    ${slotsLabel ? `<div class="dk-lab">${slotsLabel}</div>` : ''}${slots}
+    ${!sent && n.kind !== 'ask' && o.length ? `<details class="dk-fold"><summary>${n.kind === 'back' ? '空出来的时间' : n.kind === 'inform' ? '排好的时间' : '可选时段'} ${o.length} 个 · 点开看</summary>${slots}</details>` : `${slotsLabel ? `<div class="dk-lab">${slotsLabel}</div>` : ''}${slots}`}
     <div class="dk-steps">${step1}${step2}</div>
   </article>`;
 }
@@ -177,7 +177,7 @@ function deskMsg(m) {
       <ul>${st.map((x) => `<li><b>${esc(x.id)}</b>${x.customer ? ` 顾客 ${esc(x.customer)}` : ''} · ${x.type === 'contact' ? '<span class="badge-wait">记为已联系</span>' : `<span class="${/^\d$/.test(x.answer) ? 'badge-ok' : 'badge-wait'}">${esc(x.label)}</span>${x.needContact ? ' <span class="muted">（先记为已联系）</span>' : ''}${/^\d$/.test(x.answer) ? ' <span class="muted">→ 直接排进草稿</span>' : ''}${x.said ? `<div class="pref-lines"><div><span>客服说</span>${esc(x.said)}</div><div><span>${x.byAI ? 'AI 理解成' : '程序理解成'}</span>${esc(x.meaning || x.pref || '')}</div><div class="${x.warn ? 'bad' : 'ok'}"><span>程序查过</span>${esc(x.check || '')}${x.warn ? '<br>顾客坚持就点“确认”照记，店长再想办法；最好先问顾客换不换。' : ''}</div></div>`
         : x.check ? `<div class="pref-res ${x.warn ? 'bad' : 'ok'}">${esc(x.check)}${x.warn ? '<br>顾客坚持就点“确认”照记，店长再想办法；最好先问顾客换不换。' : ''}</div>` : ''}`}</li>`).join('')}</ul>
       ${m.status === 'open' ? `<div class="todo-btns"><button class="btn ghost sm" data-apply="${esc(m.id)}" data-decision="reject">不对，不记</button><button class="btn primary sm" data-apply="${esc(m.id)}" data-decision="accept">确认</button></div>`
-        : `<div class="muted" style="font-size:12.5px">${{ done: '已记录', partial: '部分记上了', cancelled: '没记' }[m.status] || ''}</div>`}</div>` : '';
+        : `<div class="muted" style="font-size:0.875rem">${{ done: '已记录', partial: '部分记上了', cancelled: '没记' }[m.status] || ''}</div>`}</div>` : '';
   return `<div class="dk-msg assistant"><div class="dk-who">助手${m.source ? ` · ${esc(m.source)}` : ''}</div><div class="dk-text">${esc(m.text).replace(/\n/g, '<br>')}</div>${m.steps && m.steps.length ? `<div class="dk-steps">查了：${m.steps.map(esc).join(' · ')}</div>` : ''}${card}</div>`;
 }
 
