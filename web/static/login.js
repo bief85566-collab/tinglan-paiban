@@ -50,9 +50,9 @@ async function login() {
     Object.keys(sessionStorage).filter((k) => k.startsWith('tinglan.week.') || k.startsWith('tinglan.chat.')).forEach((k) => sessionStorage.removeItem(k));
     location.href = '/';
   } catch (e) {
-    err.textContent = e.message;
     btn.disabled = false;
-    setRole(role);
+    setRole(role);                 // 先恢复按钮文字（它会清空提示），再显示错误
+    err.textContent = e.message;
   }
 }
 

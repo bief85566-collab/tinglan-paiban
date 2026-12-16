@@ -77,8 +77,9 @@ function drawDesk() {
 
   $('#dkTodo').innerHTML = `<div class="card-head"><div><h3>要联系的顾客</h3><div class="sub">先联系顾客（发通知或打电话），再记顾客怎么说。也可以直接告诉右边的助手</div></div>
       <span class="status ${L.length ? 'warn' : ''}">${toContact.length} 位待联系 · ${toReply.length} 位等回复</span></div>
-    <div class="card-body list">${L.length ? L.map(deskCard).join('')
+    <div class="card-body">${L.length ? deskOneByOne(L, toContact)
       : '<div class="empty"><b>现在没有要联系的顾客</b>店长把缺口交给客服问顾客后，会自动出现在这里。</div>'}</div>`;
+  $$('#dkTodo [data-dsel]').forEach((el) => el.addEventListener('click', () => { S.dkSel = el.dataset.dsel; DK.sig = ''; drawDesk(); const c = $('#dkTodo .dk-card'); if (c) c.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }));
   const log = [...(d.noticeLog || [])].reverse().slice(0, 6);
   const cin = d.carriedIn || [];
   const carry = $('#dkCarry');
@@ -96,6 +97,26 @@ function drawDesk() {
     const n = deskList().find((x) => x.id === el.dataset.dcopy && (x.src || '') === el.dataset.src);
     copyText(noticeText(n)).then(() => toast('通知已复制，发给顾客或打完电话后点“已联系顾客”')).catch(() => toast('复制失败', true));
   }));
+}
+
+/* 12-16：一次只展开一位顾客的卡片，下面是全部顾客的一张总表（参考店长的缺口总表），点一行换人 */
+const dkKey = (n) => n.id + '|' + (n.src || '');
+function deskOneByOne(L, toContact) {
+  let cur = L.find((n) => dkKey(n) === S.dkSel) || toContact[0] || L[0];
+  S.dkSel = dkKey(cur);
+  const i = L.indexOf(cur);
+  const prev = L[i - 1], next = L[i + 1];
+  const nav = `<div class="dk-nav"><span class="status">第 ${i + 1} / ${L.length} 位</span><span class="grow"></span>
+    <button class="btn ghost sm" ${prev ? `data-dsel="${esc(dkKey(prev))}"` : 'disabled'}>← 上一位</button><button class="btn ghost sm" ${next ? `data-dsel="${esc(dkKey(next))}"` : 'disabled'}>下一位 →</button></div>`;
+  const rows = L.map((n) => `<tr class="${dkKey(n) === S.dkSel ? 'dk-on' : ''}" data-dsel="${esc(dkKey(n))}">
+      <td><b>${esc(n.id)}</b><small>顾客 ${esc(n.c)}</small></td>
+      <td>${n.from ? esc(slot(n.from)) : '—'}<small>${esc(n.proj || '')}</small></td>
+      <td>${noticeKind(n)}</td>
+      <td>${n.sent ? '<span class="badge-wait">已联系 · 等顾客回复</span>' : '<span class="dk-todo-dot">待联系</span>'}</td>
+      <td class="gt-act">${dkKey(n) === S.dkSel ? '<span class="muted">正在看</span>' : '<button class="btn ghost sm" type="button">处理</button>'}</td></tr>`).join('');
+  return `${nav}${deskCard(cur)}
+    <div class="gt-h dk-all">全部 ${L.length} 位 · 点一行切换</div>
+    <table class="gt dk-table"><thead><tr><th>预约</th><th>原来约的</th><th>怎么处理</th><th>进度</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 /* 客服的一张卡：分成 ① 联系顾客、② 顾客怎么说 两步；时段一行一个，“顾客选这个”就放在那一行 */

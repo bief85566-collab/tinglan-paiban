@@ -52,14 +52,105 @@ def load(ds) -> dict:
     d.setdefault("chat", [])
     d.setdefault("question", None)
     d.setdefault("declined", {})
+    d.setdefault("topics", [])        # 已做完的话题：只留一行摘要
+    d.setdefault("topic", None)       # 正在处理的这件事
+    _retain(d)
     return d
+
+
+# ---------------------------------------------------------------- 对话按“一件事”分段 + 保存期限（规则见 skills/总则/对话保存规则.md）
+KEEP_DAYS = 30          # 门店可改：原始对话保存天数；摘要在这一周发布后再留这么多天
+
+
+def _days_since(t):
+    try:
+        return (dt.datetime.now() - dt.datetime.strptime(str(t)[:16], "%Y-%m-%d %H:%M")).days
+    except Exception:
+        return 0
+
+
+def _retain(d):
+    """原始对话超过保存期就删；摘要只在这一周发布后满期才删。决策记录（proposals）不在这里处理"""
+    d["chat"] = [m for m in d["chat"] if _days_since(m.get("time")) <= KEEP_DAYS]
+    old = [m for m in d["chat"] if "topic" not in m]      # 改版前存下的对话：算进当前这件事
+    if old:
+        tid = _cur_topic(d, next((m["text"] for m in old if m["role"] == "user"), ""))["id"]
+        for m in old:
+            m["topic"] = tid
+    pub = d.get("publishedAt")
+    if pub and _days_since(pub) > KEEP_DAYS:
+        d["topics"] = []
+
+
+def _cur_topic(d, text=""):
+    t = d.get("topic")
+    if not t:
+        n = max([x.get("id", 0) for x in d["topics"]] + [0]) + 1
+        t = d["topic"] = {"id": n, "title": "", "start": _now()}
+    if text and not t.get("title"):
+        t["title"] = _clip(text, 20)
+    return t
+
+
+def _clip(x, n):
+    x = re.sub(r"\s+", " ", str(x or "")).strip()
+    return x if len(x) <= n else x[:n] + "…"
+
+
+def topic_msgs(d):
+    t = d.get("topic")
+    return [m for m in d["chat"] if t and m.get("topic") == t["id"]]
+
+
+def close_topic(store, week) -> dict:
+    """店长点“开始新话题”：当前这件事折成一行摘要，后面大模型只看新话题"""
+    ds = A.dataset_for(store, week)
+    with _LOCK:
+        if ds in _RUNNING:
+            return {"ok": False, "error": "智能体还在处理上一句，等它说完再开新话题"}
+    d = load(ds)
+    t = d.get("topic")
+    if t:
+        ms = topic_msgs(d)
+        last = next((m["text"] for m in reversed(ms) if m["role"] == "agent"), "")
+        if ms:
+            d["topics"].append({"id": t["id"], "title": t.get("title") or "未命名", "start": t.get("start"), "end": _now(),
+                                "summary": _clip(re.split(r"[。\n]", last)[0], 40)})
+            d["topics"] = d["topics"][-12:]
+        d["topic"] = None
+    save(ds, d)
+    return {"ok": True}
+
+
+_CMD_RE = re.compile(r"`[^`]*`|(?:python3?\s+\S+\.py[^\n。；]*)|(?:\b(?:publish|resolve|propose|schedule|decide)\s+S\d{2}-\d{8}[^\n。；]*)|--confirm\b")
+
+
+def no_cmd(text):
+    """大模型的回话里不许出现程序命令；有就换成按钮说明（客户直接看这一页）"""
+    s = str(text or "")
+    if not _CMD_RE.search(s):
+        return s
+    pub = bool(re.search(r"publish|发布", s))
+    out = []
+    for part in re.split(r"(?<=[。！？\n])", s):
+        if not _CMD_RE.search(part):
+            out.append(part)
+            continue
+        rest = _CMD_RE.sub("", part)
+        if re.search(r"运行|执行|输入|命令|敲|跑一下|用\s*$", rest) or len(re.sub(r"\W", "", rest)) < 4:
+            continue                       # 整句都是在教人敲命令：去掉
+        rest = re.sub(r"[：:，,]\s*(?=[。！？\n]|$)", "", rest)
+        out.append(re.sub(r"[ \t]{2,}", " ", rest))
+    s = "".join(out).strip()
+    tip = "点右上角的“发布”按钮就行。" if pub else "在上面的卡片里点按钮操作就行。"
+    return (s + ("" if s.endswith(("。", "！", "？")) else "。") + tip) if s else tip
 
 
 def save(ds, d):
     p = _path(ds)
     p.parent.mkdir(parents=True, exist_ok=True)
     d["runs"] = d["runs"][-20:]
-    d["chat"] = d["chat"][-20:]
+    d["chat"] = d["chat"][-60:]
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
@@ -110,6 +201,16 @@ def skill_text(name) -> str | None:
     if not f.exists() or ".." in name or "/" in name:
         return None
     return f.read_text(encoding="utf-8")
+
+
+def _churn() -> dict:
+    """缺口卡上显示的“顾客流失概率”：和估算成本用同一套参数（paiban.COST_PARAMS 默认情景），不另编数字"""
+    try:
+        import paiban as P
+        p = {k: v for k, _, v, *_ in P.COST_PARAMS}
+        return {"rebook": float(p["churn_rebook"]), "carry": float(p["churn_carry"]), "cancel": float(p["churn_cancel"])}
+    except Exception:
+        return {}
 
 
 # ---------------------------------------------------------------- 解析 paiban.py 的输出
@@ -736,7 +837,7 @@ def week_facts(ctx) -> str:
 
 def system_prompt(ctx):
     k = ctx.kpi()
-    mem = "\n".join("%s：%s" % ("店长" if m["role"] == "user" else "智能体", m["text"][:150]) for m in ctx.data["chat"][-6:])
+    mem = "\n".join("%s：%s" % ("店长" if m["role"] == "user" else "智能体", m["text"][:150]) for m in topic_msgs(ctx.data)[-6:])
     skills = "\n".join("- %s：%s" % (s["name"], s["description"]) for s in skill_index())
     facts = week_facts(ctx)
     return (
@@ -745,6 +846,7 @@ def system_prompt(ctx):
         "②店长问问题时（为什么、是什么、怎么回事、多少），先加载技能“回答问题”，用 q_ 开头的只读工具查清楚，再用三五句大白话回答，不 propose、不改任何东西。\n"
         "规则（必须遵守）：\n"
         "1. 计算一律调用工具，不许自己推算班次、工时、成本，也不许编造预约编号、员工编号或数字。\n"
+        "1b. 店长看的是网页，不会用命令行：回话里绝不写程序命令、参数或代码（如 publish …、--confirm、python …），要操作就说“点上面卡片里的按钮”或“点右上角的发布按钮”。\n"
         "2. 处理缺口、采用方案、发布、覆盖已排好的周，都只能用 propose 提交待确认，不能自己执行。\n"
         "2b. 改约是客服的事：客服问顾客，顾客选好或同意，客服记下就直接排进草稿，不用店长再确认；你不要替顾客挑时段。店长最后只管发布。\n"
         "3. 这一周的单（缺口、等顾客选这周时间的）都处理完，才能建议发布；改到下周或以后的、候补的单不挡发布。候补的原时段空出来时，用 resolve 的 back 选项建议排回去。\n"
@@ -1127,7 +1229,7 @@ def _run_thread(store, week, ds, rid, trigger, text):
     data["runs"].append(run)
     data["question"] = None
     if trigger == "message" and text:
-        data["chat"].append({"role": "user", "text": text, "time": _now()})
+        data["chat"].append({"role": "user", "text": text, "time": _now(), "topic": _cur_topic(data, text)["id"]})
     ctx = Ctx(store, week, ds, run, data)
     save(ds, data)
     final = ""
@@ -1168,7 +1270,8 @@ def _run_thread(store, week, ds, rid, trigger, text):
     finally:
         run["final"] = final
         run["end"] = _now()
-        data["chat"].append({"role": "agent", "text": final, "time": _now()})
+        final = run["final"] = no_cmd(final)
+        data["chat"].append({"role": "agent", "text": final, "time": _now(), "topic": _cur_topic(data)["id"]})
         save(ds, data)
         with _LOCK:
             _RUNNING.pop(ds, None)
@@ -1311,6 +1414,8 @@ def decide(store, week, pid, decision, choice=None, checks=False, reason="") -> 
         ok = r.get("ok")
         msg = (r.get("output") or "").splitlines()[0] if r.get("output") else ""
         p["status"] = "done" if ok else "failed"
+        if ok:
+            data["publishedAt"] = _now()      # 摘要的保存期从这里起算
     elif p["kind"] == "reimport":
         f, raw = _inbox_bytes(Ctx(store, week, ds, {"steps": []}, data), p["file"])
         res = A._importer().parse_file(raw, f.name, A._projects(store))
@@ -1431,12 +1536,14 @@ def state(store, week) -> dict:
     inbox = [f for f in A.inbox_files(store) if f.get("week") == week]
     return {"store": store, "week": week, "label": A._week_range(week), "dataset": ds, "running": ds in _RUNNING,
             "run": run, "recentRuns": [{"id": r["id"], "trigger": r["trigger"], "start": r["start"], "mode": r["mode"], "final": r["final"]} for r in data["runs"][-6:]],
-            "proposals": props, "decided": done, "question": data.get("question"), "chat": data["chat"][-10:],
+            "proposals": props, "decided": done, "question": data.get("question"),
+            "chat": topic_msgs(data)[-20:], "topic": data.get("topic"), "topics": data["topics"][-8:],
             "llm": {"on": bool(cfg), "provider": (cfg or {}).get("provider", ""), "model": (cfg or {}).get("model", "")},
             "harness": A.harness_mode(),
             "kpi": k, "inbox": inbox, "block": block, "skills": skill_index(),
             "durfill": ({"rows": [], "acked": None} if block else A._safe(lambda: A.durfill_info(ds), {"rows": [], "acked": None})),
-            "deskDone": A._safe(lambda: A.desk_records(A.read_state(ds), ds), [])}
+            "deskDone": A._safe(lambda: A.desk_records(A.read_state(ds), ds), []),
+            "churn": _churn()}
 
 
 # ---------------------------------------------------------------- 店长：全部按建议采纳
@@ -1455,11 +1562,16 @@ def decide_all(store, week, choices=None) -> dict:
         p = opens[0]
         tries[p["appointment"]] = tries.get(p["appointment"], 0) + 1
         try:
-            r = decide(store, week, p["id"], "accept", choices.get(p["id"]))
+            ch = choices.get(p["id"]) or choices.get(p["appointment"])     # 店长在缺口总表里改过的做法（按预约编号记）
+            if ch and ch not in [o.get("key") for o in (p.get("options") or [])] + [p.get("choice")]:
+                ch = None                                                       # 建议刷新后这个做法没了：按新推荐
+            r = decide(store, week, p["id"], "accept", ch)
             for _k in range(3):
                 if not r.get("refreshed"):
                     break
-                r = decide(store, week, p["id"], "accept", choices.get(p["id"]))
+                p = next((x for x in load(ds)["proposals"] if x["status"] == "open" and x["appointment"] == p["appointment"]), p)
+                ch = ch if ch in [o.get("key") for o in (p.get("options") or [])] else None
+                r = decide(store, week, p["id"], "accept", ch)
         except ValueError as e:
             msgs.append("%s：%s" % (p["appointment"], e))
             followup(store, week)

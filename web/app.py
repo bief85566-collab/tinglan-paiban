@@ -2038,6 +2038,9 @@ class Handler(BaseHTTPRequestHandler):
                 _require_manager(role)
                 return self._json(200, {"ok": True, **_agent().start(str(body.get("store")), str(body.get("week")),
                                                                       str(body.get("trigger") or "manual"), str(body.get("text") or "").strip())})
+            if path == "/api/agent/topic":
+                _require_manager(role)
+                return self._json(200, _agent().close_topic(str(body.get("store")), str(body.get("week"))))
             if path == "/api/agent/decide":
                 _require_manager(role)
                 r = _agent().decide(str(body.get("store")), str(body.get("week")), str(body.get("id")),

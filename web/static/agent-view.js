@@ -17,7 +17,7 @@ function agentUrl() { return `/api/agent?store=${encodeURIComponent(S.base)}&wee
 function setupAgentCompose() {
   const c = $('#agCompose'); if (!c) return;
   c.innerHTML = isMgr()
-    ? `<textarea id="agText" rows="1" placeholder="有变动直接告诉我，如：E01 周四请假…"></textarea><button class="btn primary" id="agSend" type="button">发送</button>`
+    ? `<div class="ag-topicbar" id="agTopicBar" hidden></div><textarea id="agText" rows="1" placeholder="有变动直接告诉我，如：E01 周四请假…"></textarea><button class="btn primary" id="agSend" type="button">发送</button>`
     : `<div class="hint">客服账号只能查看智能体的进度；问顾客、记顾客回复请到“顾客服务”，那里有客服助手。</div>`;
   const ta = $('#agText');
   if (ta) {
@@ -157,7 +157,7 @@ function drawAgent() {
       <div class="ag-actions">${mode}${A.harness || !isMgr() ? '' : (A.kpi ? `<button class="btn ghost sm" id="agRerun" ${A.running || locked ? 'disabled' : ''}>${A.kpi.gaps ? '生成处理建议' : '让智能体看一遍'}</button>` : `<button class="btn primary sm" id="agStart" ${A.running || locked ? 'disabled' : ''}>开始排这一周</button>`)}</div>
     </div>
     ${lockBanner(A)}
-    ${isMgr() && openN ? `<div class="ag-confirm-bar"><button class="btn primary" id="agConfirmTop">有 ${openN} 件待确认 · 逐件处理</button></div>` : ''}
+    ${isMgr() && openN ? `<div class="ag-confirm-bar"><button class="btn primary" id="agConfirmTop">有 ${openN} 件待确认 · 点开处理</button></div>` : ''}
     ${A.harness ? '<div class="ag-llm-hint">这一版由 Harness 窗口里的智能体负责对话和提建议。在那边说“帮我排这一周”“处理缺口”，这里只显示进度和待你确认的事。</div>'
       : (A.llm.on || !isMgr() ? '' : '<div class="ag-llm-hint">这次没接 DeepSeek：关掉终端，重新双击“启动.command”，按提示粘贴 DeepSeek Key（只存钥匙串）。没 Key 也能先按固定流程跑。</div>')}
     <div class="ag-status ${A.running ? 'run' : ''}">${A.running ? '<span class="spin"></span>正在处理…' : esc(progressLine(A, openN) || (run && run.final) || notStarted(A))}</div>`;
@@ -180,7 +180,9 @@ function drawAgent() {
   if (user) { const iu = hist.map((m) => m.role === 'user' && m.text === run.text).lastIndexOf(true); if (iu >= 0) hist.splice(iu); }
   const histHtml = hist.slice(-8).map((m) => (m.role === 'user' ? `<div class="ag-user"><span>你</span>${esc(m.text)}</div>`
     : `<div class="ag-reply"><span>智能体</span>${esc(m.text)}</div>`)).join('');
-  $('#agFlow').innerHTML = histHtml + (steps.length || user ? user + `<ol class="ag-steps">${steps.map((s, i) => `
+  const pastHtml = (A.topics || []).map((t) => `<div class="ag-past"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg><b>${esc(t.title || '排这一周')}</b>${t.summary ? `<span>${esc(t.summary)}</span>` : ''}</div>`).join('');
+  drawTopicBar(A);
+  $('#agFlow').innerHTML = pastHtml + histHtml + (steps.length || user ? user + `<ol class="ag-steps">${steps.map((s, i) => `
       <li class="ag-step k-${esc(s.kind)} ${s.ok ? '' : 'bad'}">
         <div class="ag-ico">${STEP_ICON[s.kind] || STEP_ICON.tool}</div>
         <div class="ag-body"><div class="ag-line"><span class="ag-kind">${esc(STEP_NAME[s.kind] || s.kind)}</span><b>${esc(s.title)}</b><time>${esc(s.t)}</time></div>
@@ -274,6 +276,21 @@ function optTitle(o) {
   if (o.key === 'skip') return '这单不接（顾客要取消）';
   return parseOpt(o.text).head || String(o.text || '').slice(0, 40);
 }
+/* 缺口卡右边两个数：顾客流失概率（和成本用同一套参数）+ 估算成本 */
+function churnOf(o) {
+  const c = (AG.data && AG.data.churn) || {};
+  const t = String(o.key || '') + ' ' + String(o.text || '');
+  let k = '';
+  if (o.key === 'skip' || /取消|不接/.test(t)) k = 'cancel';
+  else if (/顺延/.test(t)) k = 'carry';
+  else if (/改约|问顾客|客服/.test(t)) k = 'rebook';
+  return k && typeof c[k] === 'number' ? c[k] : null;
+}
+function optNums(o, x) {
+  const ch = churnOf(o);
+  if (ch === null && !x.total) return '';
+  return `<span class="cf-nums">${ch !== null ? `<span class="cf-num"><small>流失概率</small><b class="${ch >= 0.1 ? 'hi' : ch >= 0.05 ? 'mid' : 'lo'}">${Math.round(ch * 1000) / 10}%</b></span>` : ''}${x.total ? `<span class="cf-num"><small>估算成本</small><b>S$${esc(x.total)}</b></span>` : ''}</span>`;
+}
 function optTags(o, recKey) {
   return `${o.rec || o.key === recKey ? '<span class="tag">程序推荐</span>' : ''}${o.declined ? '<span class="tag warn">顾客拒绝过</span>' : ''}${o.bad ? '<span class="tag warn">违反硬规则</span>' : ''}`;
 }
@@ -288,13 +305,13 @@ function resolveHtml(p) {
     return `<label class="cf-opt${sel ? ' sel' : ''}" data-key="${esc(o.key)}">
       ${opts.length > 1 ? `<input type="radio" name="cfOpt" value="${esc(o.key)}" ${sel ? 'checked' : ''}>` : ''}
       <div class="cf-opt-main">
-        <div class="cf-opt-h"><span class="cf-opt-t">${esc(optTitle(o))}</span>${optTags(o)}${x.total ? `<span class="cf-opt-cost">约 S$${esc(x.total)}</span>` : ''}</div>
+        <div class="cf-opt-h"><span class="cf-opt-t">${esc(optTitle(o))}</span>${optTags(o)}${optNums(o, x)}</div>
         <div class="cf-opt-body">${o.key === 'skip' ? `<ul class="cf-notes"><li>客服已联系顾客、顾客要取消时才选这个</li></ul>${x.total ? optBody({ text: '｜' + o.text.split('｜')[1] }) : ''}` : optBody(o)}</div>
       </div></label>`;
   }).join('');
   return `${factsHtml(parseDesc(p.desc))}
     ${reason ? `<div class="cf-sec"><div class="cf-sec-l">为什么排不上</div><div class="cf-reason">${esc(reason)}</div></div>` : ''}
-    <div class="cf-sec"><div class="cf-sec-l">怎么处理${opts.length > 1 ? `<small>共 ${opts.length} 种做法，点一下可以换</small>` : ''}</div>
+    <div class="cf-sec"><div class="cf-sec-l">怎么处理${opts.length > 1 ? `<small>共 ${opts.length} 种做法，点一下可以换${AG.data && AG.data.churn && AG.data.churn.rebook !== undefined ? '；先看流失概率，再看成本' : ''}</small>` : ''}</div>
       <div class="cf-opts">${list}</div>
       <div class="cf-detail"><div class="cf-detail-h">这个做法的细节</div>${opts.map((o) => { const x = parseOpt(o.text); return `<div data-body="${esc(o.key)}" class="${o.key === cur ? 'on' : ''}">${o.key === 'skip' ? `<ul class="cf-notes"><li>客服已联系顾客、顾客要取消时才选这个</li></ul>${x.total ? optBody({ text: '｜' + o.text.split('｜')[1] }) : ''}` : optBody(o)}</div>`; }).join('')}</div>
       <input type="hidden" id="cfAlt" value="${esc(cur)}"></div>`;
@@ -308,10 +325,10 @@ function drawTodo(A) {
   }
   const ps = A.proposals || [];
   $('#agTodo').innerHTML = `
-    <div class="card-head"><div><h3>待你确认 <span class="count">${ps.length}</span></h3><div class="sub">一件一件来，点一下就能采纳</div></div></div>
+    <div class="card-head"><div><h3>待你确认 <span class="count">${ps.length}</span></h3><div class="sub">缺口汇成一张表，没问题一次同意</div></div></div>
     <div class="card-body">
       ${ps.length ? `<div class="todo-peek">${ps.slice(0, 3).map((p) => `<div>${propHead(p)}</div>`).join('')}</div>
-        ${ps.length > 3 ? `<div class="hint">还有 ${ps.length - 3} 件，点上面“有 ${ps.length} 件待确认 · 逐件处理”。</div>` : '<div class="hint">点上面“有 ' + ps.length + ' 件待确认 · 逐件处理”。</div>'}`
+        ${ps.length > 3 ? `<div class="hint">还有 ${ps.length - 3} 件，点上面“有 ${ps.length} 件待确认 · 点开处理”。</div>` : '<div class="hint">点上面“有 ' + ps.length + ' 件待确认 · 点开处理”。</div>'}`
       : `<div class="empty"><b>${A.running ? '智能体正在处理' : '现在没有要你确认的事'}</b>${A.kpi && A.kpi.pending ? `还有 ${A.kpi.pending} 条改约在等客服问顾客。` : ''}</div>`}
     </div>`;
 }
@@ -350,18 +367,27 @@ async function renderConfirmView() {
   if (!ps.length) {
     $('#viewRoot').innerHTML = `<div class="confirm-wrap">
       <div class="confirm-top"><button class="btn ghost sm" id="cfBack">← 回班表</button><span class="status">0 件待确认</span></div>
-      <section class="card confirm-card"><div class="empty"><b>都处理完了</b>这一周没有还需要你确认的事。${data.kpi && data.kpi.gaps ? `还有 ${data.kpi.gaps} 个缺口在等程序重新算，回班表点“让智能体看一遍”。` : ''}</div>
+      <section class="card confirm-card"><div class="empty"><b>${data.kpi && data.kpi.pending ? '已交给客服' : '都处理完了'}</b>${data.kpi && data.kpi.pending ? `${data.kpi.pending} 位顾客的改约已交给客服联系；客服记下结果后，会汇成一张表回到这里给你核对。` : '这一周没有还需要你确认的事。'}${data.kpi && data.kpi.gaps ? `还有 ${data.kpi.gaps} 个缺口在等程序重新算，回班表点“让智能体看一遍”。` : ''}</div>
       <div class="confirm-actions"><button class="btn primary" id="cfDone">回班表</button></div></section></div>`;
     const b = $('#cfBack'), d = $('#cfDone');
     if (b) b.addEventListener('click', backToBoard);
     if (d) d.addEventListener('click', backToBoard);
     return;
   }
-  const p = ps[0];
+  // 缺口 ≥2 件：先给一张缺口总表（每单已配好推荐做法），店长只看标出来的例外，一次全部同意
+  const gapPs = ps.filter((x) => x.kind === 'resolve');
+  const revPs = ps.filter((x) => x.kind === 'review');
+  if (S.cfFocus && !ps.find((x) => x.id === S.cfFocus)) S.cfFocus = '';
+  if (gapPs.length >= 1 && !S.cfFocus) return renderGapTable(data, gapPs);
+  if (!gapPs.length && revPs.length >= 1 && !S.cfFocus) return renderReviewTable(data, revPs);
+  const focusAny = S.cfFocus ? ps.find((x) => x.id === S.cfFocus) : null;
+  const focus = focusAny && focusAny.kind === 'resolve' ? focusAny : null;     // 缺口：改做法后回总表
+  const focusRev = focusAny && focusAny.kind === 'review' ? focusAny : null;   // 客服记录：在卡片里驳回或同意
+  const p = focusAny || ps[0];
   const total = ps.length;
   // 一键确认：同一类待确认的有 2 件以上时，可以先看清单、再点一次全部确认（仍然是人点的确认，只是少点几次）
   const same = ps.filter((x) => x.kind === p.kind);
-  const batch = (p.kind === 'resolve' || p.kind === 'review') && same.length >= 2 ? same : null;
+  const batch = !focusAny && (p.kind === 'resolve' || p.kind === 'review') && same.length >= 2 ? same : null;
   const batchHtml = batch ? `<div class="batch-box">
       <button class="btn ghost" id="cfBatch">${p.kind === 'resolve' ? `一键采纳全部推荐（${batch.length} 件缺口）` : `一键同意全部客服记录（${batch.length} 件）`}</button>
       <div id="cfBatchList" hidden>
@@ -371,12 +397,14 @@ async function renderConfirmView() {
       </div></div>` : '';
   const isPub = p.kind === 'publish';
   const opts = (p.options || []);
-  const alt = opts.length > 1 && !isPub && p.kind !== 'event_open' && p.kind !== 'resolve'
+  const alt = opts.length > 1 && !isPub && p.kind !== 'event_open' && p.kind !== 'resolve' && p.kind !== 'apply'
     ? `<label class="confirm-alt">换一个：<select id="cfAlt">${opts.map((o) => `<option value="${esc(o.key)}" ${o.key === (p.choice || p.plan) ? 'selected' : ''}>${esc(o.key === 'skip' ? '这单不接（顾客要取消）' : String(o.text || '').slice(0, 40))}${o.declined ? '（顾客拒绝过）' : o.rec ? '（推荐）' : ''}${o.bad ? '（违反硬规则）' : ''}</option>`).join('')}</select></label>`
     : '';
   const main = p.kind === 'resolve'
     ? resolveHtml(p)
     : p.kind === 'apply'
+      ? `<div class="confirm-main cf-one">${esc(applyOneLine(p))}</div>`
+      : p.kind === 'apply_old'
       ? `<div class="confirm-main">方案 ${esc(p.plan)} · ${p.money ? esc(p.money) : '约 S$' + p.cost}${p.weight != null ? ` · 权重 ${p.weight}` : ''}<div class="confirm-sub">${esc(p.content || '')}</div>${(p.items || []).length ? `<ul class="confirm-sub" style="margin:6px 0 0 18px;padding:0">${p.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>${p.tried && p.tried.length ? `<div class="confirm-why">${esc(p.why || '')}</div>` : ''}${p.consent ? '<div class="plan-note">要改员工班次，请先征得员工同意</div>' : ''}${p.verify ? `<div class="verify"><b>✓ 已检验</b>${esc(p.verify)}</div>` : ''}${p.stab ? `<div class="verify stab"><b>稳不稳</b>${esc(p.stab)}</div>` : ''}`
       : p.kind === 'publish'
         ? `<div class="confirm-main">发布后员工才能看到；发布后的版本只读。<div class="confirm-sub">${esc(p.status_text || '')}</div></div>
@@ -394,16 +422,16 @@ async function renderConfirmView() {
             : `<div class="confirm-main">${esc(p.why || '')}</div>`;
   const yesLabel = p.kind === 'event_open' ? '重新看一遍方案' : p.kind === 'review' ? '同意' : p.kind === 'resolve' ? '采纳这个处理' : p.kind === 'apply' ? `采纳方案 ${esc(p.plan)}` : p.kind === 'publish' ? '发布' : p.kind === 'reimport' ? '重新导入' : '采纳';
   $('#viewRoot').innerHTML = `<div class="confirm-wrap">
-    <div class="confirm-top"><button class="btn ghost sm" id="cfBack">← 回班表</button><span class="status">第 1 / ${total} 件</span></div>
+    <div class="confirm-top"><button class="btn ghost sm" id="cfBack">${focusAny ? '← 回总表' : '← 回班表'}</button><span class="status">${focusAny ? esc(p.appointment) : `第 1 / ${total} 件`}</span></div>
     <section class="card confirm-card">
-      <div class="confirm-kicker">${p.kind === 'review' ? '核对客服记下的处理 · 同意或驳回' : data.run && data.run.mode ? esc(data.run.mode) : '待你确认'}</div>
+      ${p.kind === 'apply' ? '' : `<div class="confirm-kicker">${p.kind === 'review' ? '核对客服记下的处理 · 同意或驳回' : data.run && data.run.mode ? esc(data.run.mode) : '待你确认'}</div>`}
       <h2>${propHead(p)}</h2>
       ${main}
       ${alt}
-      <div class="confirm-actions"><button class="btn ghost" id="cfNo">${p.kind === 'review' ? '驳回（退回客服重新处理）' : p.kind === 'apply' ? '不要这个，看下一个方案' : p.kind === 'event_open' ? '这件事取消了（班表不改）' : '不采纳'}</button><button class="btn primary" id="cfYes" ${isPub ? 'disabled' : ''}>${yesLabel}</button></div>
+      ${focus ? `<div class="confirm-actions"><button class="btn ghost" id="cfFocusBack">回缺口总表</button><button class="btn primary" id="cfFocusUse">用这个做法</button></div>` : `<div class="confirm-actions"><button class="btn ghost" id="cfNo">${p.kind === 'review' ? '驳回（退回客服重新处理）' : p.kind === 'apply' ? '不要这个，看下一个方案' : p.kind === 'event_open' ? '这件事取消了（班表不改）' : '不采纳'}</button><button class="btn primary" id="cfYes" ${isPub ? 'disabled' : ''}>${yesLabel}</button></div>`}
     </section>
     ${batchHtml}
-    <div class="hint">处理完这一件，会自动带出下一件；点“回班表”可以随时回去。</div>
+    ${focusAny ? '' : '<div class="hint">处理完这一件，会自动带出下一件；点“回班表”可以随时回去。</div>'}
   </div>`;
   document.querySelectorAll('input[name="cfOpt"]').forEach((r) => r.addEventListener('change', () => {
     document.querySelectorAll('.cf-opt').forEach((el) => el.classList.toggle('sel', el.dataset.key === r.value));
@@ -423,7 +451,18 @@ async function renderConfirmView() {
       await renderConfirmView();
     });
   }
-  const back = $('#cfBack'); if (back) back.addEventListener('click', backToBoard);
+  const back = $('#cfBack'); if (back) back.addEventListener('click', focusAny ? () => { S.cfFocus = ''; renderConfirmView(); } : backToBoard);
+  if (focus) {
+    const cur0 = (S.cfChoices || {})[p.appointment];
+    if (cur0) { const r0 = document.querySelector(`input[name="cfOpt"][value="${CSS.escape(cur0)}"]`); if (r0) { r0.checked = true; r0.dispatchEvent(new Event('change')); } }
+    $('#cfFocusBack').addEventListener('click', () => { S.cfFocus = ''; renderConfirmView(); });
+    $('#cfFocusUse').addEventListener('click', () => {
+      const v = ($('#cfAlt') || {}).value; S.cfChoices = S.cfChoices || {};
+      if (v && v !== recKeyOf(p)) S.cfChoices[p.appointment] = v; else delete S.cfChoices[p.appointment];
+      S.cfFocus = ''; renderConfirmView();
+    });
+    return;
+  }
   if (isPub) {
     const c1 = $('#cfC1'), c2 = $('#cfC2'), yes = $('#cfYes');
     const sync = () => { yes.disabled = !(c1.checked && c2.checked); };
@@ -431,6 +470,126 @@ async function renderConfirmView() {
   }
   $('#cfNo').addEventListener('click', () => decideConfirm(p, 'reject'));
   $('#cfYes').addEventListener('click', () => decideConfirm(p, 'accept'));
+}
+
+/* ---------- 客服记录总表：店长核对客服记下的处理，和缺口总表一样，只标出要看的，一次同意 ---------- */
+function reviewFlags(p) {
+  const t = String(p.result || '') + ' ' + String(p.said || '');
+  const f = [];
+  if (/推到下周|顺延|下周/.test(String(p.result || ''))) f.push('推到下周');
+  if (/取消|不约|不来|不要了/.test(t)) f.push('顾客取消');
+  if (/候补/.test(t)) f.push('等原时间（候补）');
+  if (/方便|自己说|提的时间|按顾客说/.test(String(p.said || '')) && !f.length) f.push('顾客自己提的时间');
+  if (/冲突|不能排|排不上|没排上|^缺口/.test(String(p.result || ''))) f.push('给的时段都不行，回到缺口');
+  return f;
+}
+function reviewRowHtml(p) {
+  const fl = reviewFlags(p);
+  return `<tr class="${fl.length ? 'gt-warn' : ''}">
+    <td><b>${esc(p.appointment)}</b><small>顾客 ${esc(p.customer || '')}</small></td>
+    <td>${esc(p.proj || '')}</td>
+    <td>${esc(p.result || '')}${fl.map((t) => `<span class="tag warn">${esc(t)}</span>`).join('')}</td>
+    <td class="gt-why">${p.said ? `<small style="margin:0">${esc(String(p.said).slice(0, 60))}</small>` : '—'}</td>
+    <td class="gt-act"><button class="btn ghost sm" data-other="${esc(p.id)}">驳回</button></td></tr>`;
+}
+function renderReviewTable(data, revs) {
+  const warn = revs.filter((p) => reviewFlags(p).length), ok = revs.filter((p) => !reviewFlags(p).length);
+  const others = (data.proposals || []).filter((x) => x.status === 'open' && x.kind !== 'review').length;
+  const head = '<thead><tr><th>预约</th><th>项目</th><th>客服记下的结果</th><th>客服记的原话</th><th></th></tr></thead>';
+  $('#viewRoot').innerHTML = `<div class="confirm-wrap gt-wrap">
+    <div class="confirm-top"><button class="btn ghost sm" id="cfBack">← 回班表</button><span class="status">客服记录 · ${revs.length} 件</span></div>
+    <section class="card confirm-card">
+      <h2>客服联系完了 ${revs.length} 位顾客，结果都已排进草稿</h2>
+      <div class="gt-sub">没问题就一次全部同意；哪一单不同意，点那一行的“驳回”，写一句理由，退回客服重新联系。</div>
+      ${warn.length ? `<div class="gt-h">需要你看一眼的 ${warn.length} 件</div><table class="gt">${head}<tbody>${warn.map(reviewRowHtml).join('')}</tbody></table>`
+        : '<div class="gt-allok"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg>都是顾客选了给的时段，没有需要你特别看的。</div>'}
+      ${ok.length ? `<details class="gt-more"><summary>${warn.length ? '另外 ' : ''}${ok.length} 件顾客选了给的时段 · 点开查看</summary><table class="gt">${head}<tbody>${ok.map(reviewRowHtml).join('')}</tbody></table></details>` : ''}
+      <div class="confirm-actions"><button class="btn primary" id="rvAll">全部同意（${revs.length} 件）</button></div>
+    </section>
+    ${others ? `<div class="hint">同意后还有 ${others} 件别的事（比如发布）会接着出现。</div>` : ''}
+  </div>`;
+  $('#cfBack').addEventListener('click', backToBoard);
+  $$('[data-other]').forEach((b) => b.addEventListener('click', () => { S.cfFocus = b.dataset.other; window.scrollTo(0, 0); renderConfirmView(); }));
+  $('#rvAll').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = '处理中…';
+    const { data: d } = await post('/api/desk/ack', { store: S.store, ids: revs.map((x) => x.appointment) });
+    if (d.ok === false && d.error) toast(d.error, true); else toast((d.message || '已全部同意').slice(0, 90));
+    await renderConfirmView();
+  });
+}
+
+/* 临时变动的方案：按钮上面只留一句话（谁换人、哪几单改约、多少钱、是不是最省） */
+function applyOneLine(p) {
+  const items = (p.items || []).length ? p.items : String(p.content || '').split('；');
+  const ids = (re) => items.filter((t) => re.test(t)).map((t) => (String(t).match(/A\d{4}|E\d{2}/) || [''])[0]).filter(Boolean);
+  const mv = ids(/换人|→/), gap = ids(/缺口|改约/), sh = ids(/改班|叫回/);
+  const parts = [];
+  if (mv.length) parts.push(`${mv.join('、')} 换人接待`);
+  if (sh.length) parts.push(`${sh.join('、')} 要改员工班次（先征得员工同意）`);
+  if (gap.length) parts.push(`${gap.join('、')} 交给客服问顾客改约`);
+  const m = String(p.money || '').match(/S\$[\d.]+/);
+  const money = m ? m[0] : (p.cost != null ? 'S$' + p.cost : '');
+  const best = /就是最低/.test(String(p.verify || ''));
+  return `推荐方案 ${p.plan}：${parts.join('，') || String(p.content || '').slice(0, 60)}${money ? `，估算 ${money}` : ''}${best ? '，是所有方案里最省的' : ''}。`;
+}
+
+/* ---------- 缺口总表 ---------- */
+function recKeyOf(p) { const o = (p.options || []).find((x) => x.rec); return (o && o.key) || p.choice || ((p.options || [])[0] || {}).key; }
+function gapRow(p) {
+  const opts = (p.options || []).length ? p.options : [{ key: p.choice, text: p.text, rec: true }];
+  const rk = recKeyOf(p);
+  const ck = (S.cfChoices || {})[p.appointment] || rk;
+  const o = opts.find((x) => x.key === ck) || opts[0] || { key: '', text: p.text || '' };
+  const x = parseOpt(o.text), f = parseDesc(p.desc);
+  const why0 = p.why ? splitTop(String(p.why), '；')[0] : '';
+  const reason = p.reason || (/推荐|比较/.test(why0) ? '' : why0);
+  const ch = churnOf(o);
+  const flags = [];
+  if (o.key === 'skip' || /取消|不接/.test(o.text || '')) flags.push('推荐取消');
+  else if (ch !== null && ch >= 0.1) flags.push('流失概率高');
+  if (o.declined) flags.push('顾客拒绝过');
+  if (o.bad) flags.push('违反硬规则');
+  if (!(p.options || []).length) flags.push('没有别的做法');
+  return { p, o, x, f, reason, ch, flags, changed: ck !== rk };
+}
+function gapRowHtml(r) {
+  const { p, o, x, f, reason, ch } = r;
+  return `<tr class="${r.flags.length ? 'gt-warn' : ''}">
+    <td><b>${esc(p.appointment)}</b>${f ? `<small>顾客 ${esc(f.cust)}</small>` : ''}</td>
+    <td>${f ? `${esc(f.wd)}${f.date ? ' ' + esc(f.date) : ''}<small>${esc(f.time)} · ${esc(f.proj)}</small>` : esc(p.desc || '')}</td>
+    <td class="gt-why">${esc(reason || '—')}</td>
+    <td>${esc(optTitle(o))}${x.slots.length ? `<small>给顾客 ${x.slots.length} 个时段选</small>` : ''}${r.changed ? '<span class="tag">店长改过</span>' : ''}${r.flags.map((t) => `<span class="tag warn">${esc(t)}</span>`).join('')}</td>
+    <td class="gt-num">${ch !== null ? `<b class="${ch >= 0.1 ? 'hi' : ch >= 0.05 ? 'mid' : 'lo'}">${Math.round(ch * 1000) / 10}%</b>` : '—'}</td>
+    <td class="gt-num">${x.total ? `S$${esc(x.total)}` : '—'}</td>
+    <td class="gt-act"><button class="btn ghost sm" data-other="${esc(p.id)}">其他做法</button></td></tr>`;
+}
+function renderGapTable(data, gaps) {
+  const rows = gaps.map(gapRow);
+  const warn = rows.filter((r) => r.flags.length || r.changed), ok = rows.filter((r) => !(r.flags.length || r.changed));
+  const others = (data.proposals || []).filter((x) => x.status === 'open' && x.kind !== 'resolve').length;
+  const head = '<thead><tr><th>预约</th><th>原时间</th><th>为什么排不上</th><th>处理做法</th><th class="gt-num">流失概率</th><th class="gt-num">估算成本</th><th></th></tr></thead>';
+  const sum = rows.reduce((a, r) => a + (parseFloat(r.x.total) || 0), 0);
+  $('#viewRoot').innerHTML = `<div class="confirm-wrap gt-wrap">
+    <div class="confirm-top"><button class="btn ghost sm" id="cfBack">← 回班表</button><span class="status">缺口总表 · ${gaps.length} 件</span></div>
+    <section class="card confirm-card">
+      <h2>${gaps.length} 个缺口，智能体都配好了处理做法</h2>
+      <div class="gt-sub">合计估算成本 S$${sum.toFixed(2)}。没问题就一次全部同意，改约的单会交给客服联系顾客。</div>
+      ${warn.length ? `<div class="gt-h">需要你看一眼的 ${warn.length} 件</div><table class="gt">${head}<tbody>${warn.map(gapRowHtml).join('')}</tbody></table>`
+        : '<div class="gt-allok"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg>没有需要你特别看的单，全部按推荐做法处理即可。</div>'}
+      ${ok.length ? `<details class="gt-more"${warn.length ? '' : ''}><summary>${warn.length ? '另外 ' : ''}${ok.length} 件按推荐做法处理 · 点开查看</summary><table class="gt">${head}<tbody>${ok.map(gapRowHtml).join('')}</tbody></table></details>` : ''}
+      <div class="confirm-actions"><button class="btn primary" id="gtAll">全部同意（${gaps.length} 件）</button></div>
+    </section>
+    ${others ? `<div class="hint">同意后还有 ${others} 件别的事（核对客服记录、发布等）会接着出现。</div>` : ''}
+  </div>`;
+  $('#cfBack').addEventListener('click', backToBoard);
+  $$('[data-other]').forEach((b) => b.addEventListener('click', () => { S.cfFocus = b.dataset.other; window.scrollTo(0, 0); renderConfirmView(); }));
+  $('#gtAll').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = '处理中…';
+    const { data: d } = await post('/api/agent/decide_all', { store: S.base, week: S.week, choices: S.cfChoices || {} });
+    if (d.ok === false && d.error) toast(d.error, true); else toast((d.message || '已同意').slice(0, 90));
+    S.cfChoices = {};
+    await renderConfirmView();
+  });
 }
 
 async function decideConfirm(p, decision) {
@@ -528,6 +687,22 @@ async function gotoWeek(week) {
   $('#weekSelect').dispatchEvent(new Event('change'));
   const w = S.weeks.find((x) => x.week === week);
   toast('已切到 ' + w.label + ' 那一周');
+}
+
+/* 正在处理的这件事 + 开始新话题：做完一件事就折起来，大模型只看当前这件 */
+function drawTopicBar(A) {
+  const bar = $('#agTopicBar'); if (!bar) return;
+  const t = A.topic;
+  const has = t && (A.chat || []).length;
+  if (!has) { bar.hidden = true; bar.innerHTML = ''; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="ag-topic-now">正在处理：<b>${esc(t.title || '排这一周')}</b></span><button class="btn ghost sm" id="agNewTopic" type="button" ${A.running ? 'disabled' : ''}>＋ 开始新话题</button>`;
+  $('#agNewTopic').addEventListener('click', async () => {
+    const { data } = await post('/api/agent/topic', { store: S.base, week: S.week });
+    if (data && data.ok === false) return toast(data.error || '没有成功', true);
+    await agentRefresh();
+    const ta = $('#agText'); if (ta) ta.focus();
+  });
 }
 
 async function agentSend(textArg) {

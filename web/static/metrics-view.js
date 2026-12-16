@@ -240,6 +240,54 @@ function mxSummary(w, cost) {
   return [['预约处理', s1], ['安排与改时', s2], ['经营影响', s3]];
 }
 
+/* ---------- 12-16 图表小件：环形图、进度圈、柱状图（自己画 SVG，不引图表库） ---------- */
+function mxDonut(segs, center, sub, size = 160, thick = 6) {
+  const items = segs.filter((x) => x.v > 0);
+  const tot = items.reduce((t, x) => t + x.v, 0) || 1;
+  let acc = 0;
+  const arcs = items.map((x) => {
+    const len = (x.v / tot) * 100, off = 25 - acc; acc += len;
+    const gap = items.length > 1 ? 0.6 : 0;
+    return `<circle cx="21" cy="21" r="15.9155" fill="none" stroke="${x.color}" stroke-width="${thick}" stroke-dasharray="${Math.max(0, len - gap)} ${100 - Math.max(0, len - gap)}" stroke-dashoffset="${off}"
+      class="mx-hit mx-arc ${x.flow && MX.flowSel === x.flow ? 'sel' : ''}" ${x.flow ? `data-flow="${esc(x.flow)}"` : ''} data-tip="${esc(x.label)}：${x.v} 张（${mxPct(x.v / tot)}）"/>`;
+  }).join('');
+  return `<div class="mx-donut"><svg style="width:${size}px;height:${size}px;flex:none" viewBox="0 0 42 42" role="img" aria-label="${esc(sub || '')}"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="#EEF1EF" stroke-width="${thick}"/>${arcs}
+    <text x="21" y="${sub ? 20.5 : 23}" text-anchor="middle" class="mx-dn-c">${esc(center)}</text>${sub ? `<text x="21" y="26.5" text-anchor="middle" class="mx-dn-s">${esc(sub)}</text>` : ''}</svg>
+    <ul class="mx-dlg">${items.map((x) => `<li${x.flow ? ` data-flow="${esc(x.flow)}" class="${MX.flowSel === x.flow ? 'sel' : ''}"` : ''}><i style="background:${x.color}"></i>${esc(x.label)}<b>${x.v} 张 · ${mxPct(x.v / tot)}</b></li>`).join('')}</ul></div>`;
+}
+function mxRing(label, v, sub, color) {
+  const p = Math.max(0, Math.min(1, v || 0)) * 100;
+  return `<div class="mx-ring"><svg width="76" height="76" viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="#EEF1EF" stroke-width="5"/>
+    <circle cx="21" cy="21" r="15.9155" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${p} ${100 - p}" stroke-dashoffset="25"/></svg>
+    <span class="mx-ring-t"><span class="mx-ring-l">${label}</span><b>${mxPct(v, 1)}</b><small>${sub}</small></span></div>`;
+}
+function mxRings(c) {
+  return `<div class="mx-rings">${mxRing('原预约时间满足率', c.atOrig / c.total, `${c.atOrig} / ${c.total} 张`, '#1F6F66')}${mxRing('本周排期率', c.booked / c.total, `${c.booked} / ${c.total} 张，含改到本周其他时间`, '#3E7BD6')}${mxRing('含顺延最终安排率', c.arranged / c.total, `${c.arranged} / ${c.total} 张`, '#E08AAE')}</div>`;
+}
+/* 每种处理一次多少钱：柱子分“基础 + 风险”两段，下面标这周几次 */
+function mxPriceColumns(prices, n) {
+  const W = 960, H = 280, L = 52, B = 56, T = 34;
+  const ks = MX_EVENT_ORDER;
+  const max = Math.max(10, ...ks.map((k) => prices[k].total));
+  const step = Math.pow(10, Math.floor(Math.log10(max))) * (max / Math.pow(10, Math.floor(Math.log10(max))) > 5 ? 1 : 0.5);
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const cw = (W - L) / ks.length, bw = Math.min(72, cw * 0.46);
+  const grid = Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step).map((v) => `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="mx-grid"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" class="mx-axis">${v}</text>`).join('');
+  const bars = ks.map((k, i) => {
+    const p = prices[k], x = L + i * cw + (cw - bw) / 2, c = n[k] || 0;
+    const pend = k === 'recall' && mxRecallPending();
+    return `<g class="mx-hit" data-tip="${MX_EVENT_SHORT[k]}：每次 ${mxMoney2(p.total)} = 基础 ${mxMoney2(p.base)} + 风险 ${mxMoney2(p.risk)}${pend ? '（额外出勤工资待确认，暂未计入）' : ''}；这周 ${c} 次">
+      <rect x="${x}" y="${y(p.base)}" width="${bw}" height="${y(0) - y(p.base)}" fill="${MX_COLOR.base}" rx="2"/>
+      <rect x="${x}" y="${y(p.total)}" width="${bw}" height="${y(p.base) - y(p.total)}" fill="${MX_COLOR.risk}" rx="2"/>
+      <text x="${x + bw / 2}" y="${y(p.total) - 8}" text-anchor="middle" class="mx-col-v">${mxMoney2(p.total)}</text>
+      <text x="${x + bw / 2}" y="${H - 32}" text-anchor="middle" class="mx-col-n">${MX_EVENT_SHORT[k]}${pend ? ' *' : ''}</text>
+      <text x="${x + bw / 2}" y="${H - 12}" text-anchor="middle" class="mx-col-c ${c ? 'on' : ''}">这周 ${c} 次</text></g>`;
+  }).join('');
+  return `<svg class="mx-svg mx-cols" viewBox="0 0 ${W} ${H}" role="img" aria-label="每种处理一次多少钱">${grid}${bars}</svg>
+    <div class="mx-legend sm"><span><i style="background:${MX_COLOR.base}"></i>基础成本</span><span><i style="background:${MX_COLOR.risk}"></i>风险估算</span></div>`;
+}
+
 /* ---------- 2. 顾客经营情况 ---------- */
 function mxStat(label, v, sub, tip) {
   return `<div class="mx-stat ${tip ? 'mx-hit' : ''}" ${tip ? `data-tip="${esc(tip)}"` : ''}><div class="mx-stat-v">${v}</div><div class="mx-stat-l">${label}${tip ? ' <span class="mx-q" aria-label="说明">?</span>' : ''}</div>${sub ? `<div class="mx-s">${sub}</div>` : ''}</div>`;
@@ -248,7 +296,7 @@ function mxCustomer(w, weeks) {
   const c = w.customer, k = w.cost;
   return `<section class="card mx-sec">
     <div class="mx-sec-h"><h3>顾客经营情况</h3></div>
-    <div class="mx-stats">
+    <div class="mx-stats nine">
       ${mxStat('原预约时间满足率', mxPct(c.satisfy, 1), `${c.atOrig} / ${c.total} 张，按顾客原来约的时间`)}
       ${mxStat('本周排期率', mxR(c.booked, c.total), `${c.booked} / ${c.total} 张，含改到本周其他时间`)}
       ${mxStat('含顺延最终安排率', mxR(c.arranged, c.total), `${c.arranged} / ${c.total} 张，再加顺延到以后的`)}
@@ -261,13 +309,25 @@ function mxCustomer(w, weeks) {
         c.freed ? `${c.refilled} / ${c.freed} 个时段补上了` : '本周没有顾客取消已排好的预约',
         '顾客取消已排好的预约后，空出的时段有没有让候补或缺口顾客补进来。顾客主动取消不算排班变动成本。成本估算里的“时段补位率”仍按 0（保守情景）算，攒够实际数据后可以改用这个数。')}
     </div>
-    <h4>受影响预约的处理方式</h4>
-    ${mxHowStack(w.handling)}
-    <h4>AI 优化前没排上的原因</h4>
-    ${mxBars(w.reasons, MX_REASON_ORDER)}
-    <h4>每周原预约时间满足率</h4>
-    ${weeks.length >= 3 ? mxTrend(weeks) : mxCompare(weeks, w)}
+    <div class="mx-pair">
+      <div class="mx-panel"><h4>受影响预约的处理方式</h4>${mxHowDonut(w.handling)}</div>
+      <div class="mx-panel"><h4>AI 优化前没排上的原因</h4>${mxReasonDonut(w.reasons)}</div>
+    </div>
+    ${weeks.length >= 3 ? `<h4>每周原预约时间满足率</h4>${mxTrend(weeks)}` : ''}
   </section>`;
+}
+function mxHowDonut(obj) {
+  const keys = MX_HOW_ORDER.filter((x) => obj && obj[x]);
+  if (!keys.length) return '<div class="mx-empty">这周没有缺口，也没有临时变动</div>';
+  const tot = keys.reduce((t, x) => t + obj[x], 0);
+  return mxDonut(keys.map((x) => ({ label: x, v: obj[x], color: MX_HOW_COLOR[x] })), `${tot} 张`, '', 150, 7);
+}
+function mxReasonDonut(obj) {
+  const keys = Object.keys(obj || {}).sort((a, b) => ((MX_REASON_ORDER.indexOf(a) + 1) || 99) - ((MX_REASON_ORDER.indexOf(b) + 1) || 99));
+  if (!keys.length) return '<div class="mx-empty">这周没有缺口，也没有临时变动</div>';
+  const pal = ['#1F6F66', '#E0A93B', '#3E7BD6', '#E08AAE', '#6C5CE0', '#98A2A8'];
+  const tot = keys.reduce((t, x) => t + obj[x], 0);
+  return mxDonut(keys.map((x, i) => ({ label: x, v: obj[x], color: pal[i % pal.length] })), `${tot} 张`, '', 150, 7);
 }
 function mxHowStack(obj) {
   const keys = MX_HOW_ORDER.filter((x) => obj && obj[x]);
@@ -352,18 +412,20 @@ function mxHandling(w) {
 function mxCostSection(w, prices, cost, scNow) {
   const n = w.cost.counts;
   return `<section class="card mx-sec mx-cost">
-    <div class="mx-sec-h mx-fold" data-fold="cost" role="button" tabindex="0"><h3>预计经济影响</h3><span class="mx-s">基础成本 ${mxMoney2(cost.base)} + 风险估算 ${mxMoney2(cost.risk)} = ${mxMoney2(cost.amount)}（估算值，不是实际节省金额）</span><span class="mx-chev">${MX.costOpen ? '收起 ▴' : '展开 ▾'}</span></div>
+    <div class="mx-sec-h mx-fold" data-fold="cost" role="button" tabindex="0"><h3>预计经济影响</h3><span class="mx-s">${mxMoney2(cost.amount)}（估算值）</span><span class="mx-chev">${MX.costOpen ? '收起 ▴' : '展开 ▾'}</span></div>
     ${MX.costOpen ? `
-    <div class="mx-explain"><span><i style="background:${MX_COLOR.base}"></i><b>基础成本</b>：员工和客服处理这些变动实际花的工时（按公开工资数据折算）。</span><span><i style="background:${MX_COLOR.risk}"></i><b>风险估算</b>：顾客改期后可能爽约、流失带来的损失，按低 / 默认 / 高三种情景估计。两者相加是预计经济影响，不是实际节省金额。</span></div>
     <div class="mx-scen-bar">
       <span class="mx-k">风险情景</span>
       <div class="mx-seg">${['low', 'default', 'high'].map((key) => `<button class="${scNow === key ? 'on' : ''}" data-scen="${key}">${MX_SCEN_LABEL[key]}</button>`).join('')}</div>
-      <span class="mx-s">${scNow ? '' : '当前是自定义参数。'}只换改约、顺延、取消后的流失概率（示例值）。${Number((MX.params.find((x) => x.key === 'refill') || {}).value) ? '' : '时段补位率暂无实际数据，暂按无法补位的保守情景估算。'}</span>
-      <span class="grow"></span>
-      <div class="mx-legend sm"><span><i style="background:${MX_COLOR.base}"></i>基础成本</span><span><i style="background:${MX_COLOR.risk}"></i>风险估算</span></div>
     </div>
-    <div class="mx-cards">${MX_EVENT_ORDER.map((key) => mxPriceCard(key, prices[key], n[key] || 0)).join('')}</div>
-    <div class="mx-s mx-gap">点卡片看成本构成。</div>
+    <div class="mx-formula-row">
+      <div class="mx-formula">${(() => { const ks = MX_EVENT_ORDER.filter((k) => n[k]); const zs = MX_EVENT_ORDER.filter((k) => !n[k]);
+        return `${ks.map((k) => `${MX_EVENT_SHORT[k]} <b>${n[k]}</b> 次 × ${mxMoney2(prices[k].total)}`).join(' + ') || '这周没有变动'}${zs.length ? `<span class="mx-fz">（${zs.map((k) => MX_EVENT_SHORT[k]).join('、')} 这周 0 次）</span>` : ''}
+        <div class="mx-formula-eq">= 基础 ${mxMoney2(cost.base)} + 风险 ${mxMoney2(cost.risk)} = <b>${mxMoney2(cost.amount)}</b></div>`; })()}</div>
+      <div class="mx-notecard"><b>怎么算的</b><span><i style="background:${MX_COLOR.base}"></i>基础成本：员工和客服处理变动花的工时。</span><span><i style="background:${MX_COLOR.risk}"></i>风险估算：顾客改期后爽约、流失的损失，随上面的情景变。</span><span>是估算值，不是实际节省金额。</span></div>
+    </div>
+    <h4>每种处理一次要多少钱</h4>
+    ${mxPriceColumns(prices, n)}
     <h4>敏感性：每个参数单独上下浮动 50%，预计经济影响怎么变</h4>
     ${mxTornado(n)}` : ''}
   </section>`;
@@ -381,7 +443,7 @@ function mxPriceCard(key, p, n) {
     <div class="mx-pcard-h"><span>${MX_EVENT_SHORT[key]}${pending ? '<sup class="mx-sup mx-hit" data-tip="已计入：店长协调成本；额外出勤工资待确认，暂未计入">注</sup>' : ''}</span><span class="mx-chev">${open ? '−' : '+'}</span></div>
     <div class="mx-pcard-v">${mxMoney2(p.total)}<small> / 次</small></div>
     <div class="mx-stack sm"><i style="width:${(p.base / tot) * 100}%;background:${MX_COLOR.base}"></i><i style="width:${(p.risk / tot) * 100}%;background:${MX_COLOR.risk}"></i></div>
-    <div class="mx-pcard-s">基础 ${money(p.base)}<br>风险 ${money(p.risk)}</div>
+    <div class="mx-pcard-s">基础 ${money(p.base)} · 风险 ${money(p.risk)}</div>
     <div class="mx-pcard-n">这周 ${n} 次 → ${mxMoney2(n * p.total)}</div>
     ${open ? `<div class="mx-pcard-d">${part('base', '基础成本', p.base)}${part('risk', '风险估算', p.risk)}${pending ? '<div class="mx-term"><span>注：额外出勤工资待确认，暂未计入</span></div>' : ''}</div>` : ''}
   </div>`;
@@ -537,11 +599,7 @@ function mxAiTab(w, prices, cost) {
   const b = w.baseline;
   if (!b) return '<section class="card mx-sec"><div class="mx-empty">这周还没有AI 优化前数据。</div></section>';
   return `<section class="card mx-sec mx-opt">
-      <div class="mx-sec-h"><h3>AI 排班模拟优化效果</h3><span class="mx-chip">模拟数据</span><span class="mx-s">AI 优化前（系统初排） vs AI 优化后 · ${mxDate(w.days[0])} 至 ${mxDate(w.days[1])}</span></div>
-      <div class="mx-scope">
-        <div><b>AI 优化前（系统初排）</b><span>程序第一次按预约表自动排班的结果（不是门店真实的人工排班）。当时 ${b.gapsAtStart} 张没排上。</span></div>
-        <div><b>AI 优化后</b><span>目前最新的排班方案。${b.laterEvents ? `之后的临时变动（如员工请假）又影响了 ${b.laterEvents} 张，` : '这周没有临时变动，'}累计 ${w.beforeAfter.before} 张受影响预约都已在这一版里处理。</span></div>
-      </div>
+      <div class="mx-sec-h"><h3>AI 排班模拟优化效果</h3><span class="mx-chip">模拟数据</span><span class="mx-s">${mxDate(w.days[0])} 至 ${mxDate(w.days[1])}</span></div>
       <h4>① ${b.total} 张预约分别去了哪里</h4>
       ${mxFlow(w)}
     </section>
@@ -573,10 +631,32 @@ function mxFlow(w) {
     <div class="mx-frow"><div class="mx-flabel">AI 优化后<small>${w.customer.booked} 本周排期 · ${(fate['顺延到以后'] || []).length} 顺延 · ${w.customer.open} 未解决</small></div>
       <div class="mx-fbar">${MX_FATE.map(([k, c]) => seg('f:' + k, k, fate[k] || [], c)).join('')}</div></div>
     <div class="mx-legend">${Object.entries(reasons).map(([r, ids], i) => `<span><i style="background:${gapColor[i % 3]}"></i>没排上：${esc(r)} ${ids.length}</span>`).join('')}${MX_FATE.filter(([k]) => (fate[k] || []).length).map(([k, c]) => `<span><i style="background:${c}"></i>${esc(k)} ${(fate[k] || []).length}</span>`).join('')}</div>
+    ${sel ? `<div class="mx-fsel"><b>${esc(sel[0])}</b>（${sel[1].length} 张）：${mxIds(sel[1])}</div>` : ''}
     <div class="mx-ck-line ${fsum === b.total ? 'ok' : 'bad'}">核对：AI 优化后各去向 ${MX_FATE.filter(([k]) => (fate[k] || []).length).map(([k]) => (fate[k] || []).length).join(' + ')} = ${fsum} 张，${fsum === b.total ? '等于' : '不等于'}本周预约 ${b.total} 张 ${fsum === b.total ? '✓' : '✗'}；AI 优化前 ${b.booked} + ${gap.length} = ${b.booked + gap.length} ${b.booked + gap.length === b.total ? '✓' : '✗'}</div>
-    <div class="mx-fsel">${sel ? `<b>${esc(sel[0])}</b>（${sel[1].length} 张）：${mxIds(sel[1])}` : '<span class="mx-s">点上面任意一段，看是哪几张预约。</span>'}</div>
-    <div class="mx-s">每张预约只归一类，按它最后的去向算。变动次数另算：同一张单可能先改约、后来又换人，在成本里算两次。</div>
   </div>`;
+}
+/* 三个比率：AI 优化前 vs 后，分组柱状图 */
+function mxRateColumns(w) {
+  const b = w.baseline, c = w.customer;
+  const rows = [['原预约时间满足率', b.atOrig / b.total, c.atOrig / c.total], ['本周排期率', b.booked / b.total, c.booked / c.total], ['含顺延最终安排率', b.booked / b.total, c.arranged / c.total]];
+  const W = 760, H = 250, L = 46, B = 34, T = 30;
+  const y = (v) => T + (1 - v) * (H - T - B);
+  const gw = (W - L) / rows.length, bw = 64;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((v) => `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="mx-grid"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" class="mx-axis">${v * 100}%</text>`).join('');
+  const g = rows.map(([name, v0, v1], i) => {
+    const x0 = L + i * gw + gw / 2 - bw - 4, x1 = L + i * gw + gw / 2 + 4;
+    return `<g class="mx-hit" data-tip="${name}：AI 优化前 ${mxPct(v0, 1)} → AI 优化后 ${mxPct(v1, 1)}">
+      <rect x="${x0}" y="${y(v0)}" width="${bw}" height="${y(0) - y(v0)}" fill="#C3CBD0" rx="3"/><rect x="${x1}" y="${y(v1)}" width="${bw}" height="${y(0) - y(v1)}" fill="#1F6F66" rx="3"/>
+      <text x="${x0 + bw / 2}" y="${y(v0) - 7}" text-anchor="middle" class="mx-col-c on">${mxPct(v0, 1)}</text><text x="${x1 + bw / 2}" y="${y(v1) - 7}" text-anchor="middle" class="mx-col-v">${mxPct(v1, 1)}</text>
+      <text x="${L + i * gw + gw / 2}" y="${H - 10}" text-anchor="middle" class="mx-col-n">${name}</text></g>`;
+  }).join('');
+  return `<svg class="mx-svg mx-cols" viewBox="0 0 ${W} ${H}" role="img" aria-label="三个比率 AI 优化前后对比">${grid}${g}</svg>
+    <div class="mx-legend sm"><span><i style="background:#C3CBD0"></i>AI 优化前（系统初排）</span><span><i style="background:#1F6F66"></i>AI 优化后</span></div>`;
+}
+/* 三个比率：细进度条（顾客页用，和环形图错开） */
+function mxRateBars(c) {
+  const r = [['原预约时间满足率', c.atOrig, '#1F6F66'], ['本周排期率', c.booked, '#3E7BD6'], ['含顺延最终安排率', c.arranged, '#E08AAE']];
+  return `<div class="mx-rates">${r.map(([l, v, col]) => `<div class="mx-rate"><span class="mx-rate-l">${l}</span><b>${mxPct(v / c.total, 1)}</b><span class="mx-rate-t"><i style="width:${(v / c.total) * 100}%;background:${col}"></i></span><small>${v} / ${c.total} 张</small></div>`).join('')}</div>`;
 }
 function mxAiCards(w) {
   const b = w.baseline, c = w.customer, l = w.labor, n = w.cost.counts, f = w.fate || {};
@@ -625,7 +705,8 @@ function mxCostCalc(w, prices, cost) {
   const idOf = { rebook: ids.rebook, carry: ids.carry, move: ids.move, cancel: ids.cancel, shift: shiftIds('shift'), recall: shiftIds('recall') };
   const ck = mxCostCheck(w, prices, cost);
   return `<section class="card mx-sec">
-    <div class="mx-sec-h"><h3>③ 预计经济影响怎么算</h3><span class="mx-s">预计经济影响 = Σ（次数 × 每次单价）；单价 = 基础成本 + 风险估算，单价构成在“成本”页</span></div>
+    <div class="mx-sec-h mx-fold" data-fold="calc" role="button" tabindex="0" aria-expanded="${!!MX.calcOpen}"><h3>③ 预计经济影响怎么算</h3><span class="mx-s">合计 ${mxMoney2(cost.amount)}${MX.calcOpen ? '' : ' · 点开看逐项算式'}</span><span class="mx-chev">${MX.calcOpen ? '收起 ▴' : '展开 ▾'}</span></div>
+    ${MX.calcOpen ? `
     <div class="mx-ctable" role="table">
       <div class="mx-crow head" role="row"><div>变动</div><div>次数</div><div>× 每次单价（基础 + 风险）</div><div>= 基础</div><div>+ 风险</div><div>= 小计</div></div>
       ${MX_EVENT_ORDER.map((k) => { const p = prices[k], v = n[k] || 0; return `<div class="mx-crow ${v ? '' : 'zero'}" role="row">
@@ -637,7 +718,7 @@ function mxCostCalc(w, prices, cost) {
     <div class="mx-stack"><i style="width:${cost.amount ? (cost.base / cost.amount) * 100 : 0}%;background:${MX_COLOR.base}"></i><i style="width:${cost.amount ? (cost.risk / cost.amount) * 100 : 0}%;background:${MX_COLOR.risk}"></i></div>
     <div class="mx-legend sm"><span><i style="background:${MX_COLOR.base}"></i>基础成本 ${mxMoney2(cost.base)}（${mxR(cost.base, cost.amount, 0)}）</span><span><i style="background:${MX_COLOR.risk}"></i>风险估算 ${mxMoney2(cost.risk)}（${mxR(cost.risk, cost.amount, 0)}）</span></div>
     <div class="mx-ck-line ${ck.ok ? 'ok' : 'bad'}">核对：${ck.text} ${ck.ok ? '✓' : '✗'}</div>
-    <div class="mx-s mx-gap">这是处理排班问题的预计经济影响（估算值），不是实际节省金额。改了“参数设置”页的单价，这张表会跟着重算。</div>
+    <div class="mx-s mx-gap">这是处理排班问题的预计经济影响（估算值），不是实际节省金额。改了“参数设置”页的单价，这张表会跟着重算。</div>` : ''}
   </section>`;
 }
 
@@ -655,7 +736,7 @@ function mxBind() {
   }));
   $$('#viewRoot [data-scen]').forEach((el) => el.addEventListener('click', () => { MX.params = mxScenarioParams(el.dataset.scen); mxRerender(); }));
   $$('#viewRoot [data-fold]').forEach((el) => {
-    const t = () => { const k = el.dataset.fold === 'cost' ? 'costOpen' : 'setOpen'; MX[k] = !MX[k]; mxRerender(); };
+    const t = () => { const k = { cost: 'costOpen', calc: 'calcOpen' }[el.dataset.fold] || 'setOpen'; MX[k] = !MX[k]; mxRerender(); };
     el.addEventListener('click', t);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); t(); } });
   });
