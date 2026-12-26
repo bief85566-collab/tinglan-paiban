@@ -20,6 +20,7 @@ STAMP = dt.datetime.now().strftime('%Y%m%d_%H%M')
 EVID = OUT_DIR / ('自动测试证据_' + STAMP)
 W = '2026-11-09'                                    # 测试用的这一周
 DS = 'S01-20261109'
+GAPS = 3                                            # 这一周演示数据的缺口数（12-18 起：2 个改约 + 1 个顺延；之前是 11 个）
 RESULTS = []
 QUIET = False          # 自检时不逐项打印（那是故意改坏的系统，打出来的 ❌ 容易看混）
 
@@ -186,6 +187,7 @@ def main(mutate=None, only=None):
         guard('T21', '客服记下顾客回复，这单就按顾客选的时间排上', lambda: t21(X, ctx))
         guard('T22', '店长驳回 → 退回客服重新记 → 店长再核对', lambda: t22(X, ctx))
         guard('T17', '（续）全部处理完后发布 V1', lambda: t17_part2(X, ctx))
+        guard('T29', '确认、发布之后，智能体补一句结论并结束这件事（不再挂着旧的“等你确认”）', lambda: t29(X, ctx))
         guard('T1', '主流程跑通（一次干净的完整链路，留痕齐全）', lambda: t1(X, ctx))
         guard('T18', '三个 CSV 都能下载，Excel 打开不乱码', lambda: t18(X, ctx))
         guard('T19', '下载的内容和页面上的一致', lambda: t19(X, ctx))
@@ -198,6 +200,7 @@ def main(mutate=None, only=None):
         guard('T23', '多门店：S02 排班不影响 S01', lambda: t23(X, ctx))
         guard('T24', '多门店：默认设置下，S01 登录不能操作 S02（同店隔离）', lambda: t24_default(X, ctx))
         guard('T26', '缺信息时反问、不乱猜（不接大模型，按固定流程）', lambda: t26(X, ctx))
+        guard('T28', '违规表：删掉一单的项目 → 这一周仍在周列表里、整周暂停并写明哪一行；改好后自动重排', lambda: t28(X, ctx))
         guard('T25', '“恢复演示初始状态”不碰收件箱里的表', lambda: t25(X, ctx))
     finally:
         X.stop()
@@ -267,11 +270,11 @@ def t12(X, ctx):
     mg = m['weeks'][0]['manager']
     ctx['metrics_after_decide'] = m
     log_rows = [r for r in csv_rows((X.prog / '结果' / DS / '决策记录.csv').read_bytes()) if '采纳' in r.get('内容', '') or r.get('环节') in ('缺口处理', '店长确认')]
-    ok = (mb.get('gateClicks', 0) == 0 and d.get('accepted') == 11 and mg['gateItems'] == 11 and mg['gateClicks'] == 1
-          and mg['aiAdopted'] == 11 and abs(mg['adoptRate'] - 1.0) < 1e-9)
+    ok = (mb.get('gateClicks', 0) == 0 and d.get('accepted') == GAPS and mg['gateItems'] == GAPS and mg['gateClicks'] == 1
+          and mg['aiAdopted'] == GAPS and abs(mg['adoptRate'] - 1.0) < 1e-9)
     record('T12', '人工闸门指标：店长操作次数、AI 采纳率',
-           '1）店长打开 11-09 这周，智能体出了 11 条缺口建议；先看一次看板。2）店长点“一键采纳全部推荐”。3）再看看板。',
-           '采纳前：店长操作 0 次。点一次“一键采纳” 11 件后：处理件数 11、操作次数 1（一键算一次）、AI 建议采纳 11 条、采纳率 100%。',
+           '1）店长打开 11-09 这周，智能体出了 3 条缺口建议；先看一次看板。2）店长点“一键采纳全部推荐”。3）再看看板。',
+           '采纳前：店长操作 0 次。点一次“一键采纳” 3 件后：处理件数 3、操作次数 1（一键算一次）、AI 建议采纳 3 条、采纳率 100%。',
            '采纳前：操作 %s 次。一键采纳返回：采纳了 %s 条（%s）。采纳后看板：处理件数 %s、操作次数 %s、AI 采纳 %s 条、改选 %s、驳回 %s、采纳率 %.0f%%。决策记录里和采纳相关的行：%d 行。'
            % (mb.get('gateClicks', 0), d.get('accepted'), '、'.join(d.get('appointments') or []), mg['gateItems'], mg['gateClicks'],
               mg['aiAdopted'], mg['aiSwitched'], mg['aiRejected'], mg['adoptRate'] * 100, len(log_rows)),
@@ -285,10 +288,10 @@ def t20(X, ctx):
     notices = ctx['ov1']['notices']
     nid = [n['id'] for n in notices]
     staff_metrics = X.req('/api/metrics?store=S01', tok=ctx['S'])
-    ok = sorted(contact) == sorted(nid) and len(contact) == 11 and staff_metrics.get('_http') == 403
+    ok = sorted(contact) == sorted(nid) and len(contact) == GAPS and staff_metrics.get('_http') == 403
     record('T20', '客服登录能看到要联系的顾客',
            '用客服身份登录 S01，打开客服工作台；同时用店长身份看这一周要发的改约通知。另外让客服去打开经营看板。',
-           '客服“要联系”的名单 = 店长那边待发的改约通知名单（采纳了 11 条建议，就是 11 个人）；客服打不开经营看板（只有店长能看）。',
+           '客服“要联系”的名单 = 店长那边待发的改约通知名单（采纳了 3 条建议，就是 3 个人）；客服打不开经营看板（只有店长能看）。',
            '客服要联系 %d 人：%s。店长那边待发通知 %d 条：%s。两边一致：%s。客服打开经营看板 → HTTP %s：%s'
            % (len(contact), '、'.join(contact), len(nid), '、'.join(nid), '是' if sorted(contact) == sorted(nid) else '否',
               staff_metrics.get('_http'), staff_metrics.get('error', '')),
@@ -311,12 +314,12 @@ def t16(X, ctx):
         if miss:
             bad.append('%s 缺：%s' % (n['id'], '、'.join(miss)))
         lines.append('%s（顾客 %s）：%s' % (n['id'], n['c'], n['text'][:90] + ('…' if len(n['text']) > 90 else '')))
-    ok = not bad and len(notices) == 11
+    ok = not bad and len(notices) == GAPS
     n0 = notices[0]
     record('T16', '改约通知的文字写得对',
-           '取出这一周 11 条改约通知。对每一条，用它背后的数据（原预约时间、项目、给顾客的几个可选时段）自己拼出应该出现的字样，再去通知文字里找。',
+           '取出这一周 3 条改约通知。对每一条，用它背后的数据（原预约时间、项目、给顾客的几个可选时段）自己拼出应该出现的字样，再去通知文字里找。',
            '每条通知都写了：原来约的星期 + 日期 + 时间、项目名称、给顾客的每一个可选时段（星期 + 日期 + 时间段）。',
-           '11 条里有问题的：%s。\n例：%s 原约 %s（%s），通知原文：“%s”'
+           '3 条里有问题的：%s。\n例：%s 原约 %s（%s），通知原文：“%s”'
            % ('无' if not bad else '；'.join(bad), n0['id'], n0['from'].replace('|', ' '), n0['proj'], n0['text']),
            ok, '这项检查是拿数据去对文字：如果通知里把时段写错（比如写成别的日期），对应的字样就找不到，会直接列在“有问题的”里。',
            save('T16_改约通知原文.txt', '\n'.join(lines)))
@@ -372,11 +375,11 @@ def t21(X, ctx):
                     n['id'], fmt_slot(n['opts'][0]), a.get('res', '?'), '有' if n['id'] in carry_rows else '没有', '✓' if hit else '✗ 对不上'))
     bad_move = [m for m in moved if '✗' in m]
     k = ov['kpi']
-    ok = not errs and not bad_move and len(done) == 11 and k.get('pending') == 0
+    ok = not errs and not bad_move and len(done) == GAPS and k.get('pending') == 0
     ctx['first_moved'] = done[0] if done else None
     record('T21', '客服记下顾客回复，这单就按顾客选的时间排上',
-           '客服对 11 位顾客逐个：先点“已联系顾客”，再记顾客的回复（有可选时段的选第 1 个；顺延的选“同意”）。然后看班表里每一单现在排在哪。',
-           '11 单都能记上；本周改约的，班表里就排在顾客选的时段；顺延到下周的，这周标“已顺延”并记进顺延清单；等顾客回复的数量变成 0。',
+           '客服对 3 位顾客逐个：先点“已联系顾客”，再记顾客的回复（有可选时段的选第 1 个；顺延的选“同意”）。然后看班表里每一单现在排在哪。',
+           '3 单都能记上；本周改约的，班表里就排在顾客选的时段；顺延到下周的，这周标“已顺延”并记进顺延清单；等顾客回复的数量变成 0。',
            '记上 %d 单，出错：%s。\n%s\n现在：已排上 %s、顺延 %s、等顾客回复 %s、客服记下待店长核对 %s'
            % (len(done), '无' if not errs else '；'.join(errs), '\n'.join(moved), k.get('assigned'), k.get('carried'), k.get('pending'), k.get('deskUnacked')),
            ok, '每一单都拿“顾客选的时段”去和“班表里实际排的时间”比，对不上会标 ✗。',
@@ -386,7 +389,7 @@ def t21(X, ctx):
 def t22(X, ctx):
     M, S = ctx['M'], ctx['S']
     target = ctx.get('first_moved')
-    pre_ack = X.req('/api/desk/ack', {'store': DS}, M)          # 先把 11 单全部核对通过：这时只差“发布”
+    pre_ack = X.req('/api/desk/ack', {'store': DS}, M)          # 先把 3 单全部核对通过：这时只差“发布”
     noreason = X.req('/api/reject', {'store': DS, 'id': target, 'reason': ''}, M)
     rj = X.req('/api/reject', {'store': DS, 'id': target, 'reason': '自动测试：顾客电话里说的时间和记的不一样'}, M)
     pub_blocked = X.req('/api/publish', {'store': DS, 'confirm': True}, M)
@@ -405,7 +408,7 @@ def t22(X, ctx):
           and not others_in_msg and back and r1.get('ok') and (not pub_before_ack.get('ok')) and target in blk2 and '还没确认' in blk2
           and target in (ack.get('acked') or []))
     record('T22', '店长驳回 → 退回客服重新记 → 店长再核对',
-           '先把 11 单客服记录全部核对通过（这时只差点“发布”）。然后店长驳回 %s：先不写理由试一次，再写理由驳回。驳回后去发布；看客服工作台；客服重新联系、重新记回复；店长再确认。' % target,
+           '先把 3 单客服记录全部核对通过（这时只差点“发布”）。然后店长驳回 %s：先不写理由试一次，再写理由驳回。驳回后去发布；看客服工作台；客服重新联系、重新记回复；店长再确认。' % target,
            '不写理由被拦；写了理由能驳回；驳回后发布被拦，而且拦的原因只点名 %s（其他单都已核对，不可能是它们挡的）；这单回到客服待办；客服重新记下后，店长没再确认之前发布还是被拦（理由是“客服记下的处理你还没确认”）；店长再确认的正好是 %s。' % (target, target),
            '先全部核对 → %s\n不写理由驳回 → %s：%s\n写理由驳回 → %s\n驳回后发布 → %s：%s\n客服工作台里有 %s：%s\n客服重新联系 → %s；重新记回复 → %s\n客服重新记下后、店长再确认前去发布 → %s：%s\n店长再确认 → %s（确认的是：%s）'
            % (pre_ack.get('message'), '被拦下' if not noreason.get('ok') else '驳回成功（不对）', (noreason.get('error') or '')[:60], '成功' if not rj.get('error') else '失败：' + rj['error'][:80],
@@ -423,12 +426,67 @@ def t17_part2(X, ctx):
     ctx['ov3'] = ov
     ok = ctx.get('t17a_ok') and pub.get('ok') and ov.get('published')
     record('T17', '没联系顾客不能记回复、没处理完不能发布；处理完才能发布',
-           '1）一键采纳后、客服还没联系顾客时，店长去发布；客服没点“已联系顾客”就去记回复。2）客服把 11 位顾客都联系、记下，店长全部确认后，再发布。',
+           '1）一键采纳后、客服还没联系顾客时，店长去发布；客服没点“已联系顾客”就去记回复。2）客服把 3 位顾客都联系、记下，店长全部确认后，再发布。',
            '第 1 步两件事都被拦下；第 2 步发布成功，这一周变成“已发布 V1”。',
            '%s\n全部处理完后发布 → %s；现在状态：%s（已发布：%s）'
            % (ctx.get('t17a', ''), '成功' if pub.get('ok') else '失败：' + (pub.get('error') or pub.get('output') or '')[:200], ov.get('status'), ov.get('published')),
            ok, '同一个“发布”动作，没处理完时被拦、处理完后成功——说明拦住它的确实是“还没处理完”。',
            save('T17_发布输出.txt', pub.get('output') or json.dumps(pub, ensure_ascii=False)))
+
+
+def t29(X, ctx):
+    a = X.agent(ctx['M'], 'S01', W)
+    run = a.get('run') or {}
+    said = [st.get('detail', '') for st in run.get('steps', []) if st.get('kind') == 'say']
+    last = said[-1] if said else ''
+    k = (ctx.get('ov3') or {}).get('kpi') or {}
+    topics = a.get('topics') or []
+    stale = [m['text'] for m in (a.get('chat') or []) if '等你确认' in m.get('text', '') or '还没确认' in m.get('text', '')]
+    ok = (last.startswith('已发布 V') and ('%d 单里 %d 单' % (k.get('total', -1), k.get('assigned', -1))) in last
+          and a.get('topic') is None and topics and '已发布' in topics[-1].get('summary', '') and not stale
+          and not [p for p in a.get('proposals', []) if p.get('status') == 'open'])
+    record('T29', '确认、发布之后，智能体补一句结论并结束这件事（不再挂着旧的“等你确认”）',
+           '接着 T17：店长全部确认客服记录并发布 V1 之后，打开这一周的智能体页，看最新一条结论、当前话题和对话。',
+           '最新结论是“已发布 V1：44 单里 N 单排在本周……”，数字和班表一致；当前这件事已经结束、折成一行“已发布 V1”的摘要；对话里不再有“等你确认 / 还没确认”；没有挂着的待确认卡片。',
+           '最新结论：%s\n当前话题：%s\n已结束的话题：%s\n对话里残留的“等你确认”：%s\n挂着的待确认：%d 张'
+           % (last, a.get('topic'), '；'.join('%s → %s' % (t.get('title'), t.get('summary')) for t in topics) or '无',
+              '无' if not stale else '；'.join(stale), len([p for p in a.get('proposals', []) if p.get('status') == 'open'])),
+           ok, '12-19 截图里的问题：顶部写着“已发布”，下面还挂着“有 3 件事等你确认”。这项专门盯这个。', '')
+
+
+def t28(X, ctx):
+    import openpyxl
+    M = ctx['M']
+    wk = '2026-11-23'
+    f = X.inbox / 'S01' / 'S01_11-23周预约表.xlsx'
+    orig = f.read_bytes()
+    wb = openpyxl.load_workbook(f); ws = wb.active
+    victim, keep = None, None
+    for r in ws.iter_rows(min_row=2):
+        if r[0].value and r[3].value:
+            victim, keep = r[0].value, r[3].value
+            r[3].value = None
+            break
+    wb.save(f)
+    weeks = X.req('/api/weeks?store=S01', tok=M).get('weeks') or []
+    row = next((w for w in weeks if w.get('week') == wk), None)
+    a = X.agent(M, 'S01', wk)
+    blk = (a.get('block') or [{}])[0]
+    run = X.req('/api/agent/run', {'store': 'S01', 'week': wk, 'trigger': 'auto'}, M)
+    blocked = (not run.get('started')) and victim in (run.get('reason') or '')
+    f.write_bytes(orig)
+    _, a2 = X.run_agent(M, 'S01', wk)
+    k2 = a2.get('kpi') or {}
+    ok = (row is not None and row.get('status') == '表有问题，先暂停' and victim in ''.join(blk.get('errors') or [])
+          and '缺少项目' in ''.join(blk.get('errors') or []) and blocked and not a2.get('block') and k2.get('total', 0) > 0)
+    record('T28', '违规表：删掉一单的项目 → 这一周仍在周列表里、整周暂停并写明哪一行；改好后自动重排',
+           '在收件箱里把 11-23 那周预约表中 %s 的项目删掉（这一周之前没导入过）。看周列表、智能体页，再让智能体开工；然后把表改回原样，再让智能体开工。' % victim,
+           '周列表里 11-23 这一周还在，状态写“表有问题，先暂停”；智能体页写明是哪一行缺项目；让智能体开工被拒；表改好后，这一周自动读表排班。',
+           '周列表：%s\n智能体页的问题：%s\n让智能体开工 → %s\n改回原样后：%s'
+           % (('%s · %s' % (row.get('label'), row.get('status'))) if row else '这一周不在列表里',
+              '；'.join(blk.get('errors') or []) or '无', run.get('reason') or json.dumps(run, ensure_ascii=False)[:120],
+              '暂停解除，排出 %s 单（已排上 %s、缺口 %s）' % (k2.get('total'), k2.get('assigned'), k2.get('gaps')) if not a2.get('block') else '还在暂停'),
+           ok, '12-19 发现：没导入过的周遇到坏表，会直接从周列表里消失，违规测试做不了。反例：改回原样后暂停解除，说明拦住它的确实是“缺项目”。', '')
 
 
 def dl(X, tok, fname, ds=DS, kind='result'):
@@ -843,11 +901,11 @@ def t27(X, ctx):
     props = a0.get('proposals') or []
     llm_on = (ses.get('llm') or {}).get('on')
     final = run.get('final', '')
-    ok = (llm_on is False and '排好了' in final and len(props) == 11 and (X.prog / '数据' / DS).exists()
+    ok = (llm_on is False and '排好了' in final and len(props) == GAPS and (X.prog / '数据' / DS).exists()
           and any('读' in t or '预约表' in t for t in tools))
     record('T27', 'AI 不可用（不接大模型）时，系统照样能读表、排班、出建议',
            '启动时故意不给任何大模型 Key（DeepSeek、通义、火山都去掉），店长登录，打开 11-09 这周，让智能体开工。',
-           '登录信息里显示“没接大模型”；智能体按固定流程照样完成：读收件箱的预约表 → 排班 → 给 11 个缺口各出一条建议，交店长确认。',
+           '登录信息里显示“没接大模型”；智能体按固定流程照样完成：读收件箱的预约表 → 排班 → 给 3 个缺口各出一条建议，交店长确认。',
            '登录信息 llm = %s\n智能体的结论：%s\n这一轮用到的工具步骤：%s\n交给店长确认的建议：%d 条\n生成的排班数据文件夹 数据/%s 存在：%s'
            % (json.dumps(ses.get('llm'), ensure_ascii=False), final, '；'.join(tools), len(props), DS, '是' if (X.prog / '数据' / DS).exists() else '否'),
            ok, '这项和其余所有测试本来就都在“不接大模型”下跑——其余 20 多项能过，本身就说明没 AI 时整个系统可用；这一项专门把“没接”这件事和固定流程的产出摆出来。网页截图见 测试记录/截图/T27_*.png。',

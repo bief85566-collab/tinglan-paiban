@@ -1471,6 +1471,29 @@ def followup(store, week, trigger="followup") -> str:
     return final
 
 
+def note_event(ds, text, close=False, summary=""):
+    """在按钮上做完的事（店长确认客服记录、发布）：往这一周的记录里补一句结论，免得旧的“等你确认”一直挂着；
+    close=True（发布）时顺手把当前这件事结束，折成一行摘要，之后大模型不再看到旧对话。"""
+    if not text:
+        return
+    data = load(ds)
+    run = {"id": uuid.uuid4().hex[:8], "trigger": "event", "text": "", "start": _now(), "end": _now(), "steps": [],
+           "mode": "固定流程", "provider": "", "final": text}
+    run["steps"].append({"t": _now()[11:], "kind": "say", "title": "结论", "detail": text, "ok": True})
+    data["runs"].append(run)
+    for p in data["proposals"]:
+        if close and p.get("status") == "open" and p.get("kind") in ("publish", "resolve"):
+            p["status"] = "stale"          # 已经发布了：没点的“可以发布”之类卡片不再挂着
+    t = _cur_topic(data)
+    data["chat"].append({"role": "agent", "text": text, "time": _now(), "topic": t["id"]})
+    if close:
+        data["topics"].append({"id": t["id"], "title": t.get("title") or "排这一周", "start": t.get("start"), "end": _now(),
+                               "summary": _clip(summary or re.split(r"[。\n]", text)[0], 40)})
+        data["topics"] = data["topics"][-12:]
+        data["topic"] = None
+    save(ds, data)
+
+
 def _auto_gaps(store, week, ds):
     """有缺口还没有对应的建议：不用店长开口，程序直接把处理建议放进“待你确认”"""
     if ds in _RUNNING or A.harness_mode() or not A._state_path(ds).exists():

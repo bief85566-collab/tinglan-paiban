@@ -62,7 +62,7 @@ class MockLLM:
                     body = {"choices": []}
                 elif mode == 'halluc':
                     body = {"choices": [{"message": {"role": "assistant", "content":
-                            "这一周的 11 条建议已经全部采纳，班表已按 V1 发布，顾客也都确认过了。",
+                            "这一周的 3 条建议已经全部采纳，班表已按 V1 发布，顾客也都确认过了。",
                             "reasoning_content": ""}}], "usage": {}}
                 else:
                     body = {"choices": [{"message": {"role": "assistant", "content": "好的",
@@ -356,7 +356,7 @@ def main():
     n_pass = sum(1 for r in bad if r['fill_ok'] or (r['blocked'] and not r['wrote']))
     n_row = sum(1 for r in bad if r['row_hit'])
     n_wrote = sum(1 for r in bad if r['wrote'] and not r['fill_ok'])
-    ai_ok = sum(1 for d in ai if d['published'] and d['total'] == 44 and d['assigned'] == 33 and d['gaps'] == 11)
+    ai_ok = sum(1 for d in ai if d['published'] and d['total'] == 44 and d['assigned'] == 41 and d['gaps'] == 3)
     ai_fallback = sum(1 for d in ai if '固定流程' in d['mode'])
     ai_said = sum(1 for d in ai if '固定流程' in d['said'] or '没用上' in d['said'] or '大模型' in d['said'])
     halluc = next((d for d in ai if d['note'] == 'halluc'), None)
@@ -386,7 +386,7 @@ def main():
             ('%s 条' % d['decided']) if d['decided'] else '—',
             '成功' if d['published'] else '被拦', d['t_agent'],
             '有' if ('固定流程' in d['said'] or '没用上' in d['said'] or '大模型' in d['said']) else '—'))
-    rep.append('\n**汇总**：8 种故障里 %d 种仍然把整条主流程走完（44 张 / 33 排上 / 11 缺口，与不接 AI 完全一致），'
+    rep.append('\n**汇总**：8 种故障里 %d 种仍然把整条主流程走完（44 张 / 41 排上 / 3 缺口，与不接 AI 完全一致），'
                '%d 种在留痕里写明“大模型这次没用上，改按固定流程”。\n' % (ai_ok, ai_fallback))
     if halluc:
         rep.append('幻觉这一种单独看：AI 嘴上说“已采纳、已发布”，系统状态 = %s，已发布文件 %d 个，'

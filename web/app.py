@@ -459,9 +459,10 @@ def _agent_followup(ds: str):
     try:
         week = _dataset_week(ds)
         if week:
-            _agent().followup(ds[:3], week)
+            return _agent().followup(ds[:3], week)
     except Exception:
         pass
+    return ""
 
 
 def pending_replies(store: str) -> list:
@@ -855,7 +856,12 @@ def action_desk_ack(body: dict, role: str) -> dict:
             P.log(store, read_state(store), "店长核对", "店长确认了客服记下的 %d 单：%s" % (len(hit), "、".join("%s（%s）" % (r["id"], r["result"]) for r in hit)))
         except Exception:
             pass
-        _agent_followup(store)           # 都确认了：智能体看一眼，这一周处理完了就把“可以发布”放进待你确认
+        said = _agent_followup(store)    # 都确认了：智能体看一眼，这一周处理完了就把“可以发布”放进待你确认
+        if not said and not [r for r in desk_records(read_state(store), store) if not r.get("acked")]:
+            try:   # 智能体这次没开口：补一句，免得“等店长核对”一直挂着（12-26 修）
+                _agent().note_event(store, "客服记下的 %d 单你都确认了（%s），可以发布了。" % (len(hit), "、".join(r["id"] for r in hit)))
+            except Exception:
+                pass
     return {"ok": True, "acked": [r["id"] for r in hit], "message": "已确认 %d 单客服记下的处理" % len(hit) if hit else "没有要确认的了"}
 
 
@@ -902,6 +908,19 @@ def action_publish(body: dict, role: str) -> dict:
             archive = archive_publish(store)
         except Exception:
             archive = None
+        try:      # 发布了：补一句结论，并把这件事结束（12-26 修：之前旧的“等你确认”会一直挂着）
+            k = overview(store)["kpi"]
+            ver = read_state(store).get("pubVer") or read_state(store).get("ver")
+            extra = []
+            if k.get("carried"):
+                extra.append("%d 单递延到下周" % k["carried"])
+            if k.get("cancelled"):
+                extra.append("%d 单取消" % k["cancelled"])
+            txt = "已发布 V%s：%d 单里 %d 单排在本周%s。这件事做完了，有新变动直接告诉我。" % (
+                ver, k["total"], k["assigned"], ("，" + "，".join(extra)) if extra else "")
+            _agent().note_event(store, txt, close=True, summary="已发布 V%s" % ver)
+        except Exception:
+            pass
     return {"ok": code == 0, "output": out, "archive": archive}
 
 
@@ -1269,8 +1288,8 @@ def list_weeks(store: str) -> dict:
         if w and w not in weeks:
             weeks[w] = {"week": w, "dataset": ds}
     inbox = inbox_files(store)
-    for it in inbox:
-        if it["ok"] and it["week"] and it["week"] not in weeks:
+    for it in inbox:   # 表有问题的周也列出来（12-26 修：之前没导入过的周会直接从列表里消失）
+        if it["week"] and it["week"] not in weeks:
             weeks[it["week"]] = {"week": it["week"], "dataset": dataset_for(store, it["week"])}
     nm = next_monday()
     this = _monday(dt.date.today()).isoformat()
@@ -1285,6 +1304,8 @@ def list_weeks(store: str) -> dict:
             status = "收件箱里有表，还没排" if has else "还没有预约表"
         except Exception:
             status = "数据有问题"
+        if inbox_block(store, w):
+            status = "表有问题，先暂停"
         tag = "下周" if w == nm else ("本周" if w == this else "")
         new = any(x["week"] == w and x["ok"] and not x.get("imported") for x in inbox)
         items.append(dict(it, label=_week_range(w), status=status, tag=tag, inboxNew=new))

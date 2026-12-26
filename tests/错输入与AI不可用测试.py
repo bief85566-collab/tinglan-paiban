@@ -216,12 +216,12 @@ def n_case(tid, title, how, extra_env=None, usage=None, base=None):
         warn = [st.get('text', '') or st.get('title', '') for st in run.get('steps') or [] if st.get('ok') is False]
         kpi, props = snapshot(a)
         same = base is None or (props == base[1] and kpi.get('gaps') == base[0].get('gaps'))
-        ok = '固定流程' in mode and len(props) == 11 and same and '排好了' in (run.get('final') or '')
+        ok = '固定流程' in mode and len(props) == 3 and same and '排好了' in (run.get('final') or '')
         rec(tid, 'AI 不可用', title, how,
             '登录信息 llm=%s\n这一轮的模式：%s；提示：%s\n结果：预约 %s / 已排上 %s / 缺口 %s，交店长确认的建议 %d 条，用时 %.1f 秒%s\n结论：%s'
             % (json.dumps(ses.get('llm'), ensure_ascii=False), mode, '；'.join(warn)[:160] or '无', kpi.get('total'), kpi.get('assigned'), kpi.get('gaps'),
                len(props), sec, '' if base is None else '；和“不给 Key”那次的建议逐条%s' % ('一致' if same else '不一致！'), run.get('final', '')[:120]),
-            '页面标明没用上大模型、改按固定流程；照样读表 → 排班 → 11 条缺口建议交店长确认；结果和不接 AI 时一样，不卡住、不报错。', ok,
+            '页面标明没用上大模型、改按固定流程；照样读表 → 排班 → 3 条缺口建议交店长确认；结果和不接 AI 时一样，不卡住、不报错。', ok,
             save(tid + '_智能体这一轮.json', {'session': ses, 'run': run, 'kpi': kpi, 'proposals': a.get('proposals')}))
         return kpi, props, X, M
     except Exception:
